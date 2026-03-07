@@ -182,6 +182,11 @@ class MemoryGraph:
         # 2. Create ConversationTurn nodes
         turn_element_ids: list[str] = []
         for idx, turn_data in enumerate(turns):
+            for required_key in ("role", "content_summary"):
+                if required_key not in turn_data:
+                    raise ValueError(
+                        f"Turn {idx} missing required key '{required_key}'"
+                    )
             turn_id = f"{session_id}_turn_{idx}"
             embedding = self._embeddings.embed(turn_data["content_summary"])
             turn = ConversationTurn(
@@ -194,7 +199,7 @@ class MemoryGraph:
             turn_eid = await self._ops.upsert_node("ConversationTurn", turn)
             turn_element_ids.append(turn_eid)
 
-            # 3. PART_OF edge: turn -> conversation
+            # PART_OF edge: turn -> conversation
             part_of_edge = GraphEdge(
                 source_id=turn_eid,
                 target_id=conv_element_id,
@@ -204,7 +209,7 @@ class MemoryGraph:
             await self._ops.create_edge(part_of_edge)
             edge_count += 1
 
-            # 5. PRODUCED edges: turn -> knowledge nodes
+            # PRODUCED edges: turn -> knowledge nodes
             for target_id in produced_ids.get(turn_id, []):
                 produced_edge = GraphEdge(
                     source_id=turn_eid,
@@ -215,7 +220,7 @@ class MemoryGraph:
                 await self._ops.create_edge(produced_edge)
                 edge_count += 1
 
-            # 6. DISCUSSED edges: turn -> entity / code symbol nodes
+            # DISCUSSED edges: turn -> entity / code symbol nodes
             for target_id in discussed_ids.get(turn_id, []):
                 discussed_edge = GraphEdge(
                     source_id=turn_eid,
@@ -226,7 +231,7 @@ class MemoryGraph:
                 await self._ops.create_edge(discussed_edge)
                 edge_count += 1
 
-        # 4. NEXT edges: sequential turns
+        # 3. NEXT edges: sequential turns
         for i in range(len(turn_element_ids) - 1):
             next_edge = GraphEdge(
                 source_id=turn_element_ids[i],

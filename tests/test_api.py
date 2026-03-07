@@ -949,6 +949,23 @@ class TestConversationIngestion:
         assert result["turns_created"] == 0
         assert result["edges_created"] == 0
 
+    async def test_ingest_conversation_missing_turn_key(self, memory_graph):
+        """Turns missing required keys raise ValueError with index info."""
+        with pytest.raises(ValueError, match="Turn 0 missing required key 'content_summary'"):
+            await memory_graph.ingest_conversation(
+                session_id="s-bad",
+                turns=[{"role": "user"}],
+            )
+
+        with pytest.raises(ValueError, match="Turn 1 missing required key 'role'"):
+            await memory_graph.ingest_conversation(
+                session_id="s-bad2",
+                turns=[
+                    {"role": "user", "content_summary": "Ok"},
+                    {"content_summary": "Missing role"},
+                ],
+            )
+
     async def test_ingest_conversation_before_connect(self):
         """ingest_conversation() before connect() raises AssertionError."""
         mg = MemoryGraph()
