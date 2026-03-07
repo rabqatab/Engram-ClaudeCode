@@ -1,7 +1,6 @@
 # tests/test_mcp_server.py
 """Tests for the MCP server wrapping the MemoryGraph API."""
 import pytest
-from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from agentic_memory.api import QueryResult
