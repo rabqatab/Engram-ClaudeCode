@@ -212,7 +212,7 @@ async def resource_graph_stats() -> str:
     """Return graph statistics as JSON."""
     try:
         stats = await _get_mg().graph_status()
-        return json.dumps(stats)
+        return json.dumps(stats, default=str)
     except Exception as exc:
         logger.exception("resource_graph_stats failed")
         return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
@@ -261,7 +261,7 @@ async def resource_community_details(community_id: str) -> str:
             else None,
             "members": members,
         }
-        return json.dumps(result)
+        return json.dumps(result, default=str)
     except Exception as exc:
         logger.exception("resource_community_details failed")
         return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
