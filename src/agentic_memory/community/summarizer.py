@@ -8,6 +8,7 @@ Community node.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 from google import genai
 
@@ -74,11 +75,13 @@ class CommunitySummarizer:
 
             await self._client.execute_write(
                 "MATCH (c:Community {id: $community_id}) "
-                "SET c.summary = $summary, c.embedding = $embedding",
+                "SET c.summary = $summary, c.embedding = $embedding, "
+                "c.generated_at = $generated_at",
                 {
                     "community_id": community_id,
                     "summary": summary,
                     "embedding": embedding,
+                    "generated_at": datetime.now(UTC).isoformat(),
                 },
             )
             count += 1

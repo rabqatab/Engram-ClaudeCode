@@ -2,6 +2,10 @@
 
 Classifies incoming queries into LOCAL (specific), GLOBAL (broad), or HYBRID
 (mixed) to determine the optimal search strategy.
+
+Currently uses heuristics only. LLM fallback for ambiguous queries is
+intentionally deferred to a future iteration — the heuristics provide
+sufficient coverage for the current query patterns.
 """
 
 from __future__ import annotations

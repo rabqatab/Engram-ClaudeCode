@@ -19,6 +19,16 @@ __all__ = [
     "rerank",
 ]
 
+# Keys in candidate dicts that are signal inputs, not node properties.
+_SIGNAL_KEYS = frozenset({
+    "node_id",
+    "vector_score",
+    "edge_confidence",
+    "hop_distance",
+    "created_at",
+    "source",
+})
+
 # ---------------------------------------------------------------------------
 # Default scoring weights (from design doc)
 # ---------------------------------------------------------------------------
@@ -79,11 +89,12 @@ class ScoredCandidate:
 def _compute_hop_distance_score(hop_distance: int | float) -> float:
     """Return a score inversely proportional to hop distance.
 
-    Formula: ``1.0 / (1.0 + hop_distance)``
+    Formula: ``1.0 / (1.0 + max(0, hop_distance))``
 
     Direct vector matches (hop_distance=0) receive a score of 1.0.
+    Negative values are clamped to 0.
     """
-    return 1.0 / (1.0 + hop_distance)
+    return 1.0 / (1.0 + max(0, hop_distance))
 
 
 def _compute_freshness_score(
@@ -178,15 +189,7 @@ def compute_graph_score(
     )
 
     # Collect remaining properties (everything that is not a known signal).
-    _signal_keys = {
-        "node_id",
-        "vector_score",
-        "edge_confidence",
-        "hop_distance",
-        "created_at",
-        "source",
-    }
-    properties = {k: v for k, v in candidate.items() if k not in _signal_keys}
+    properties = {k: v for k, v in candidate.items() if k not in _SIGNAL_KEYS}
 
     return ScoredCandidate(
         node_id=str(candidate.get("node_id", "")),
