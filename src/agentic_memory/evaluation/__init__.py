@@ -1,4 +1,4 @@
-"""Evaluation package for benchmarking and LLM-based judging."""
+"""Evaluation package for benchmarking, LLM-based judging, and reporting."""
 
 from agentic_memory.evaluation.benchmark import (
     BENCHMARK_QUERIES,
@@ -10,12 +10,20 @@ from agentic_memory.evaluation.judge import (
     JudgeResult,
     LLMJudge,
 )
+from agentic_memory.evaluation.reporter import (
+    ComparisonReport,
+    EvalResult,
+    Reporter,
+)
 
 __all__ = [
     "BENCHMARK_QUERIES",
     "BenchmarkResult",
     "BenchmarkRunner",
+    "ComparisonReport",
     "JUDGE_PROMPT",
     "JudgeResult",
+    "EvalResult",
     "LLMJudge",
+    "Reporter",
 ]
