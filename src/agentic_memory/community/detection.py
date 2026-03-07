@@ -7,6 +7,7 @@ and writes Community nodes with BELONGS_TO edges back to Neo4j.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 import igraph as ig
 import leidenalg
@@ -23,12 +24,21 @@ class CommunityDetector:
     async def detect(self, level: int = 0) -> list[str]:
         """Run Leiden community detection and persist results to Neo4j.
 
+        Clears any previous communities at the given level before creating
+        new ones to ensure idempotent re-runs.
+
         Args:
             level: The hierarchical level to assign to the created Community nodes.
 
         Returns:
             List of community IDs that were created.
         """
+        # Step 0: Clean up previous communities at this level
+        await self._client.execute_write(
+            "MATCH (c:Community {level: $level}) DETACH DELETE c",
+            {"level": level},
+        )
+
         # Step 1: Export nodes and edges from Neo4j
         nodes, edges = await self._export_graph()
 
@@ -93,6 +103,8 @@ class CommunityDetector:
     ) -> tuple[ig.Graph, list[str]]:
         """Build an igraph Graph from exported nodes and edges.
 
+        Deduplicates edges to prevent multi-edges from inflating modularity.
+
         Returns the graph and a list mapping vertex index -> Neo4j element ID.
         """
         element_ids: list[str] = [n["id"] for n in nodes]
@@ -100,15 +112,16 @@ class CommunityDetector:
 
         graph = ig.Graph(n=len(element_ids), directed=False)
 
-        edge_tuples: list[tuple[int, int]] = []
+        edge_set: set[tuple[int, int]] = set()
         for e in edges:
             src_idx = id_to_idx.get(e["source"])
             tgt_idx = id_to_idx.get(e["target"])
             if src_idx is not None and tgt_idx is not None:
-                edge_tuples.append((src_idx, tgt_idx))
+                # Normalize edge direction for undirected dedup
+                edge_set.add((min(src_idx, tgt_idx), max(src_idx, tgt_idx)))
 
-        if edge_tuples:
-            graph.add_edges(edge_tuples)
+        if edge_set:
+            graph.add_edges(list(edge_set))
 
         return graph, element_ids
 
@@ -118,30 +131,26 @@ class CommunityDetector:
         level: int,
         member_element_ids: list[str],
     ) -> None:
-        """Create a Community node and BELONGS_TO edges for its members."""
-        create_query = """
-            CREATE (c:Community {
-                id: $community_id,
-                level: $level,
-                summary: '',
-                member_count: $member_count
-            })
-            RETURN elementId(c) AS cid
+        """Create a Community node and BELONGS_TO edges for its members.
+
+        Uses MERGE for idempotency and a single transaction for atomicity.
         """
-        records = await self._client.execute_write(create_query, {
+        now = datetime.now(UTC).isoformat()
+        query = """
+            MERGE (c:Community {id: $community_id})
+            SET c.level = $level,
+                c.summary = '',
+                c.member_count = $member_count,
+                c.created_at = $created_at
+            WITH c
+            UNWIND $member_ids AS mid
+            MATCH (n) WHERE elementId(n) = mid
+            MERGE (n)-[:BELONGS_TO {source: 'leiden', confidence: 1.0, created_at: $created_at}]->(c)
+        """
+        await self._client.execute_write(query, {
             "community_id": community_id,
             "level": level,
             "member_count": len(member_element_ids),
-        })
-        community_element_id = records[0]["cid"]
-
-        belongs_query = """
-            UNWIND $member_ids AS mid
-            MATCH (n) WHERE elementId(n) = mid
-            MATCH (c) WHERE elementId(c) = $community_eid
-            CREATE (n)-[:BELONGS_TO]->(c)
-        """
-        await self._client.execute_write(belongs_query, {
             "member_ids": member_element_ids,
-            "community_eid": community_element_id,
+            "created_at": now,
         })
