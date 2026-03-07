@@ -23,9 +23,9 @@ EXTRACTION_PROMPT = """
 Given the following text, extract all entities and relationships.
 
 Entities: people, technologies, concepts, patterns, decisions, bugs
-Relationships: uses, implements, caused_by, solved_by, related_to, depends_on
+Relationships: uses, implements, caused_by, solved_by, related_to, depends_on, references, mentions
 
-Output as JSON:
+Return ONLY raw JSON with no markdown formatting, no code fences, and no explanation.
 {
   "entities": [{"name": "...", "type": "...", "description": "..."}],
   "relationships": [
@@ -64,13 +64,27 @@ def _map_relation(relation: str) -> EdgeType:
     return _RELATION_MAP.get(key, EdgeType.RELATED_TO)
 
 
+def _strip_code_fence(text: str) -> str:
+    """Remove markdown code fences if the LLM wraps its JSON response."""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        # Drop the opening fence line (e.g. ```json)
+        inner = lines[1:] if len(lines) > 1 else lines
+        # Drop trailing ``` if present
+        if inner and inner[-1].strip() == "```":
+            inner = inner[:-1]
+        return "\n".join(inner)
+    return stripped
+
+
 def _parse_response(text: str) -> ExtractedData:
     """Parse the JSON response from the LLM into ExtractedData.
 
     Handles malformed JSON gracefully by returning empty results.
     """
     try:
-        data = json.loads(text)
+        data = json.loads(_strip_code_fence(text))
     except json.JSONDecodeError:
         logger.warning("LLM returned malformed JSON, returning empty results")
         return ExtractedData()

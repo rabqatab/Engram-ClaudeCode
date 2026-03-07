@@ -10,6 +10,7 @@ from agentic_memory.ingestion.llm_extractor import (
     LLMExtractor,
     _map_relation,
     _parse_response,
+    _strip_code_fence,
 )
 from agentic_memory.models.edges import EdgeType
 
@@ -186,6 +187,36 @@ class TestParseResponse:
     def test_non_list_relationships_treated_as_empty(self):
         result = _parse_response(json.dumps({"entities": [], "relationships": "not a list"}))
         assert result.edges == []
+
+    def test_handles_code_fenced_json(self):
+        fenced = '```json\n' + WELL_FORMED_RESPONSE + '\n```'
+        result = _parse_response(fenced)
+        assert len(result.entities) == 2
+        assert len(result.edges) == 1
+
+    def test_handles_code_fence_without_language(self):
+        fenced = '```\n' + WELL_FORMED_RESPONSE + '\n```'
+        result = _parse_response(fenced)
+        assert len(result.entities) == 2
+
+
+# ---------------------------------------------------------------------------
+# Unit tests for _strip_code_fence
+# ---------------------------------------------------------------------------
+
+
+class TestStripCodeFence:
+    def test_plain_json_unchanged(self):
+        assert _strip_code_fence('{"a": 1}') == '{"a": 1}'
+
+    def test_strips_json_fence(self):
+        assert _strip_code_fence('```json\n{"a": 1}\n```') == '{"a": 1}'
+
+    def test_strips_plain_fence(self):
+        assert _strip_code_fence('```\n{"a": 1}\n```') == '{"a": 1}'
+
+    def test_strips_with_surrounding_whitespace(self):
+        assert _strip_code_fence('  ```json\n{"a": 1}\n```  ') == '{"a": 1}'
 
 
 # ---------------------------------------------------------------------------
