@@ -101,6 +101,14 @@ class TestChunkText:
         assert chunks[1] == "z" * 100
         assert chunks[2] == "z" * 100
 
+    def test_overlap_equals_chunk_size_raises(self):
+        with pytest.raises(ValueError, match="overlap.*must be less than chunk_size"):
+            chunk_text("hello world", chunk_size=10, overlap=10)
+
+    def test_overlap_exceeds_chunk_size_raises(self):
+        with pytest.raises(ValueError, match="overlap.*must be less than chunk_size"):
+            chunk_text("hello world", chunk_size=10, overlap=15)
+
 
 # ---------------------------------------------------------------------------
 # Tests for resolve_entities
@@ -293,8 +301,8 @@ class TestPipelineA:
 
     async def test_entities_are_upserted_to_neo4j(self, pipeline):
         await pipeline.ingest_text("Some text about FastAPI and OAuth2.")
-        # 2 unique entities resolved + 2 upserts for embeddings = 4 upsert calls
-        assert pipeline.ops.upsert_node.call_count == 4
+        # 2 unique entities, single upsert per entity (with embedding)
+        assert pipeline.ops.upsert_node.call_count == 2
         # Verify all upsert calls use "Entity" label
         for call in pipeline.ops.upsert_node.call_args_list:
             assert call.args[0] == "Entity"
@@ -308,7 +316,6 @@ class TestPipelineA:
 
     async def test_entities_tagged_pipeline_a(self, pipeline):
         await pipeline.ingest_text("text")
-        # Check initial upsert calls (first 2 are the resolved entities)
         first_call = pipeline.ops.upsert_node.call_args_list[0]
         entity = first_call.args[1]
         assert entity.source == "pipeline_a"
@@ -442,17 +449,17 @@ class TestPipelineA:
         assert "OAuth2 (concept): Auth protocol" in texts
 
     async def test_upsert_with_embedding(self, pipeline):
-        """After embedding, entities should be re-upserted with embedding vectors."""
+        """Entities should be upserted with embedding vectors in a single pass."""
         await pipeline.ingest_text("text")
 
-        # Last 2 upsert calls should have embedding set
         upsert_calls = pipeline.ops.upsert_node.call_args_list
-        # Calls: 2 initial upserts + 2 embedding upserts = 4 total
-        assert len(upsert_calls) == 4
-        # The 3rd and 4th calls should have embeddings
-        entity_with_emb = upsert_calls[2].args[1]
-        assert entity_with_emb.embedding is not None
-        assert len(entity_with_emb.embedding) == 3072
+        # Single upsert per entity (with embedding included)
+        assert len(upsert_calls) == 2
+        # Both calls should have embeddings
+        for call in upsert_calls:
+            entity = call.args[1]
+            assert entity.embedding is not None
+            assert len(entity.embedding) == 3072
 
     async def test_stats_counts_are_accurate(self, pipeline):
         """All stats counters should reflect actual operations performed."""

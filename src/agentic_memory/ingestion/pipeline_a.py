@@ -48,9 +48,17 @@ def chunk_text(
 
     Returns:
         A list of text chunks.  Empty input yields an empty list.
+
+    Raises:
+        ValueError: If *overlap* >= *chunk_size* (would cause zero/negative stride).
     """
     if not text or not text.strip():
         return []
+
+    if overlap >= chunk_size:
+        raise ValueError(
+            f"overlap ({overlap}) must be less than chunk_size ({chunk_size})"
+        )
 
     chunks: list[str] = []
     start = 0
@@ -188,13 +196,29 @@ class PipelineA:
             len(resolved),
         )
 
-        # Step 4: Neo4j upsert — entities first, then edges
-        # Build a map from entity name (lower) to Neo4j element ID
+        # Steps 4+5: Embed entities, then upsert with embeddings in one pass
         name_to_id: dict[str, str] = {}
 
-        for entity in resolved:
-            node_id = await self.ops.upsert_node("Entity", entity)
-            name_to_id[entity.name.lower()] = node_id
+        if resolved:
+            texts = [
+                f"{e.name} ({e.entity_type}): {e.description}" for e in resolved
+            ]
+            embeddings = self.embeddings.embed_batch(texts)
+
+            for entity, embedding in zip(resolved, embeddings):
+                entity_with_emb = Entity(
+                    name=entity.name,
+                    entity_type=entity.entity_type,
+                    description=entity.description,
+                    confidence=entity.confidence,
+                    source="pipeline_a",
+                    embedding=embedding,
+                )
+                node_id = await self.ops.upsert_node("Entity", entity_with_emb)
+                name_to_id[entity.name.lower()] = node_id
+                stats["entities_embedded"] += 1
+
+        logger.info("Upserted and embedded %d entities", stats["entities_embedded"])
 
         # Upsert edges, remapping source/target names to element IDs
         for edge in all_edges:
@@ -217,26 +241,6 @@ class PipelineA:
                     edge.source_id,
                     edge.target_id,
                 )
-
-        # Step 5: Embed entities
-        if resolved:
-            texts = [
-                f"{e.name} ({e.entity_type}): {e.description}" for e in resolved
-            ]
-            embeddings = self.embeddings.embed_batch(texts)
-            for entity, embedding in zip(resolved, embeddings):
-                entity_with_emb = Entity(
-                    name=entity.name,
-                    entity_type=entity.entity_type,
-                    description=entity.description,
-                    confidence=entity.confidence,
-                    source="pipeline_a",
-                    embedding=embedding,
-                )
-                await self.ops.upsert_node("Entity", entity_with_emb)
-                stats["entities_embedded"] += 1
-
-        logger.info("Embedded %d entities", stats["entities_embedded"])
 
         # Step 6: Community detection
         if self.community_detector:
