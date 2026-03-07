@@ -1,6 +1,6 @@
 # Agentic Memory — Project Documentation
 
-**Version:** 0.3.0 (Phase 3: MS-GraphRAG + Evaluation)
+**Version:** 0.4.0 (Phase 4: Maintenance Agent)
 **Python:** >=3.12
 **License:** Unlicensed (private project)
 
@@ -21,6 +21,7 @@
    - 6.5 [Retrieval Pipeline (`src/agentic_memory/retrieval/`)](#65-retrieval-pipeline)
    - 6.6 [Public API (`src/agentic_memory/api.py`)](#66-public-api)
    - 6.7 [Evaluation Harness (`src/agentic_memory/evaluation/`)](#67-evaluation-harness)
+   - 6.8 [Maintenance Subsystem (`src/agentic_memory/maintenance/`)](#68-maintenance-subsystem)
 7. [Knowledge Graph Schema](#7-knowledge-graph-schema)
 8. [Testing](#8-testing)
 9. [Development Roadmap](#9-development-roadmap)
@@ -67,10 +68,20 @@ Phase 3 implements the **MS-GraphRAG pipeline and evaluation harness** — enabl
 - **LLM Judge**: Gemini 3 Pro rates retrieval relevance on a 1-5 scale with structured reasoning
 - **Evaluation Reporter**: Generates markdown comparison reports with per-query tables, aggregate statistics, score distributions, Wilcoxon signed-rank test for statistical significance, and data-driven recommendations
 
-### Planned Capabilities (Phases 4-5)
+### What Phase 4 Delivers
 
-- Self-healing maintenance agent with feedback learning
+Phase 4 implements the **maintenance subsystem** — a self-healing agent that keeps the knowledge graph accurate and well-connected:
+
+- **Staleness Detector**: Scans `CodeSymbol` nodes, verifies source files still exist on disk, attempts regex-based relocation for moved symbols, tags unfindable symbols as `"stale"`
+- **Edge Suggester**: Finds "lonely" nodes (few edges, recently created), proposes new relationships via vector similarity + LLM assessment (Gemini Flash Lite), never auto-applies edges
+- **Feedback Recorder + Rejection Filter**: Records user accept/reject decisions as `Feedback` nodes, bidirectional rejection filtering prevents re-suggesting rejected pairs
+- **Consolidation Engine**: Union-find clustering for duplicate entity merging via embedding similarity, orphan node pruning for nodes with zero edges past an age threshold, community rebuild signaling
+- **API Integration**: Three new methods on `MemoryGraph` — `run_maintenance()`, `review_suggestions()`, `feedback()`
+
+### Planned Capabilities (Phase 5)
+
 - MCP server for cross-client access
+- Conversation ingestion pipeline
 - Web UI / Obsidian integration
 
 ---
@@ -84,7 +95,10 @@ Phase 3 implements the **MS-GraphRAG pipeline and evaluation harness** — enabl
 │   MemoryGraph                                                    │
 │   ├── ingest_document(filepath)                                  │
 │   ├── remember(content, key, scope)                              │
-│   └── query(query_text, mode) → QueryResult                     │
+│   ├── query(query_text, mode) → QueryResult                     │
+│   ├── run_maintenance(project_root, flags) → dict               │
+│   ├── review_suggestions(max_age_days, min_edges) → list        │
+│   └── feedback(action, source_id, target_id) → str              │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                     Evaluation Layer [Phase 3]                    │
@@ -92,6 +106,15 @@ Phase 3 implements the **MS-GraphRAG pipeline and evaluation harness** — enabl
 │   BenchmarkRunner ─── 5 predefined queries, latency measurement  │
 │   LLMJudge ────────── Gemini 3 Pro relevance scoring (1-5)       │
 │   Reporter ────────── markdown comparison with Wilcoxon test     │
+│                                                                  │
+├──────────────────────────────────────────────────────────────────┤
+│                   Maintenance Layer [Phase 4]                     │
+│                                                                  │
+│   StalenessDetector ── file existence checks, regex relocation   │
+│   EdgeSuggester ────── lonely node discovery + LLM assessment    │
+│   FeedbackRecorder ─── accept/reject → Feedback nodes            │
+│   RejectionFilter ──── bidirectional pair filtering              │
+│   ConsolidationEngine─ union-find merge, orphan prune, rebuild   │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                     Retrieval Pipeline Layer                      │
@@ -232,16 +255,23 @@ agentic-memory/
 │       │   ├── global_search.py            # Community summary search + member lookup
 │       │   └── hybrid_search.py            # Parallel local+global with RRF fusion
 │       │
-│       └── evaluation/                     # A/B evaluation harness [Phase 3]
-│           ├── __init__.py                 # Package exports
-│           ├── benchmark.py                # Benchmark runner with predefined queries
-│           ├── judge.py                    # LLM-as-judge (Gemini 3 Pro) relevance scoring
-│           └── reporter.py                 # Markdown comparison report generator
+│       ├── evaluation/                     # A/B evaluation harness [Phase 3]
+│       │   ├── __init__.py                 # Package exports
+│       │   ├── benchmark.py                # Benchmark runner with predefined queries
+│       │   ├── judge.py                    # LLM-as-judge (Gemini 3 Pro) relevance scoring
+│       │   └── reporter.py                 # Markdown comparison report generator
+│       │
+│       └── maintenance/                    # Graph maintenance subsystem [Phase 4]
+│           ├── __init__.py                 # Re-exports all maintenance components
+│           ├── staleness.py                # CodeSymbol file existence + relocation
+│           ├── edge_suggester.py           # Lonely node discovery + LLM proposals
+│           ├── feedback.py                 # FeedbackRecorder + RejectionFilter
+│           └── consolidation.py            # Duplicate merge, orphan prune, rebuild
 │
 └── tests/
     ├── conftest.py                         # Shared fixtures (Neo4j connection, clean_db)
     ├── test_models.py                      # Node + edge model tests (13 tests)
-    ├── test_api.py                         # MemoryGraph API tests (17 tests)
+    ├── test_api.py                         # MemoryGraph API tests (31 tests)
     │
     ├── fixtures/
     │   └── sample_structured_doc.md        # Test fixture: linking-guide-compliant markdown
@@ -273,11 +303,18 @@ agentic-memory/
     │   ├── test_global_search.py           # Global search pipeline tests (26 tests)
     │   └── test_hybrid_search.py           # Hybrid search + RRF tests (43 tests)
     │
-    └── test_evaluation/                    # Evaluation harness tests [Phase 3]
+    ├── test_evaluation/                    # Evaluation harness tests [Phase 3]
+    │   ├── __init__.py
+    │   ├── test_benchmark.py               # Benchmark runner tests (16 tests)
+    │   ├── test_judge.py                   # LLM judge tests (39 tests)
+    │   └── test_reporter.py               # Reporter tests (43 tests)
+    │
+    └── test_maintenance/                   # Maintenance subsystem tests [Phase 4]
         ├── __init__.py
-        ├── test_benchmark.py               # Benchmark runner tests (16 tests)
-        ├── test_judge.py                   # LLM judge tests (39 tests)
-        └── test_reporter.py               # Reporter tests (43 tests)
+        ├── test_staleness.py               # Staleness detector tests (17 tests)
+        ├── test_edge_suggester.py          # Edge suggester tests (25 tests)
+        ├── test_feedback.py                # Feedback + rejection filter tests (23 tests)
+        └── test_consolidation.py           # Consolidation engine tests (20 tests)
 ```
 
 ### Subdirectory Summary
@@ -298,6 +335,8 @@ agentic-memory/
 | `tests/test_community/` | Community detection and summarizer tests | 3 | 19 tests (8 integration, 11 mocked) |
 | `tests/test_retrieval/` | Retrieval pipeline tests | 6 | 168 tests (all unit with mocked dependencies) |
 | `tests/test_evaluation/` | Evaluation harness tests | 4 | 98 tests (all unit with mocked dependencies) |
+| `src/agentic_memory/maintenance/` | Graph maintenance subsystem | 5 | `StalenessDetector`, `StalenessReport`, `EdgeSuggester`, `EdgeSuggestion`, `FeedbackRecorder`, `RejectionFilter`, `ConsolidationEngine`, `ConsolidationReport` |
+| `tests/test_maintenance/` | Maintenance subsystem tests | 5 | 85 tests (all unit with mocked dependencies) |
 | `docs/plans/` | Design documents and implementation plans | 2 | Approved design, 31-task plan |
 
 ---
@@ -1157,7 +1196,7 @@ def _estimate_tokens(text: str) -> int
 
 ### 6.6 Public API
 
-**File:** `src/agentic_memory/api.py` (190 lines)
+**File:** `src/agentic_memory/api.py` (341 lines)
 
 ```python
 @dataclass
@@ -1173,6 +1212,11 @@ class MemoryGraph:
     async def ingest_document(self, filepath: str) -> dict[str, int]
     async def remember(self, content: str, key: str, scope="project", project=None) -> str
     async def query(self, query_text: str, mode: str | None = None) -> QueryResult
+
+    # Maintenance methods [Phase 4]
+    async def run_maintenance(self, project_root=None, include_staleness=True, include_suggestions=True, include_consolidation=True) -> dict[str, Any]
+    async def review_suggestions(self, max_age_days=7, min_edges=2) -> list[dict[str, Any]]
+    async def feedback(self, action: str, source_id: str, target_id: str, reason=None) -> str
 ```
 
 **Lifecycle:**
@@ -1218,6 +1262,38 @@ query(query_text, mode=None)
 
 - `_serialize_scored_candidates()` — Extracts `{node_id, score, properties}` from each `ScoredCandidate`
 - `_serialize_community_results()` — Extracts `{community_id, summary, score, key_members}` from each `CommunityResult`
+- `_serialize_edge_suggestion()` — Extracts `{source_id, target_id, edge_type, confidence, reason, source_label, target_label}` from `EdgeSuggestion`
+
+**Maintenance Methods (Phase 4):**
+
+```
+run_maintenance(project_root, include_staleness, include_suggestions, include_consolidation)
+     │
+     ├── 1. Staleness Scan (if enabled)
+     │   ├── Requires project_root (ValueError if None)
+     │   └── Returns StalenessReport
+     │
+     ├── 2. Edge Suggestions (if enabled)
+     │   ├── Loads RejectionFilter from Feedback nodes
+     │   ├── Runs EdgeSuggester.suggest()
+     │   ├── Filters rejected pairs
+     │   └── Returns serialized suggestion dicts
+     │
+     ├── 3. Consolidation (if enabled)
+     │   └── Returns ConsolidationReport
+     │
+     └── Returns {staleness_report, suggestions, consolidation_report}
+
+review_suggestions(max_age_days, min_edges)
+     │ — Convenience method for suggestion review
+     ├── Loads RejectionFilter
+     ├── Runs EdgeSuggester.suggest() with custom params
+     └── Returns filtered, serialized suggestion dicts
+
+feedback(action, source_id, target_id, reason)
+     │ — Records user decision on edge suggestions
+     └── Creates Feedback node via FeedbackRecorder
+```
 
 All parameters fall back to `settings` defaults if not provided.
 
@@ -1335,6 +1411,135 @@ class Reporter:
 
 ---
 
+### 6.8 Maintenance Subsystem
+
+**Directory:** `src/agentic_memory/maintenance/` [Phase 4]
+
+This subsystem keeps the knowledge graph accurate and well-connected through four components: staleness detection, edge suggestion, feedback learning, and consolidation.
+
+#### `staleness.py` — Staleness Detector (159 lines)
+
+```python
+@dataclass
+class StalenessReport:
+    total_scanned: int = 0
+    confirmed: int = 0                     # File+symbol still exists
+    relocated: int = 0                     # Symbol found at a different path
+    stale: int = 0                         # Symbol not found anywhere
+    already_stale: int = 0                 # Previously tagged stale
+    details: list[dict[str, Any]]          # Per-symbol action details
+
+class StalenessDetector:
+    def __init__(self, ops: GraphOperations, project_root: Path)
+    async def scan(self) -> StalenessReport
+```
+
+**Detection Pipeline:**
+
+```
+scan()
+ ├── Query all CodeSymbol nodes via Cypher
+ ├── For each symbol:
+ │   ├── Already stale? → report "already_stale", skip
+ │   ├── File exists AND symbol name found? → "confirmed"
+ │   ├── File missing OR symbol not found? → attempt relocation
+ │   │   ├── Regex search: ^(?:def|class)\s+{name}\s*[\(:\[]
+ │   │   ├── Skips: .venv, __pycache__, node_modules, .git, .tox, .mypy_cache
+ │   │   ├── Found? → update file_path via Cypher SET → "relocated"
+ │   │   └── Not found? → tag status="stale" via Cypher SET → "stale"
+ │   └── Updates last_verified timestamp for confirmed/relocated
+ └── Return StalenessReport
+```
+
+#### `edge_suggester.py` — Edge Suggester (234 lines)
+
+```python
+@dataclass
+class EdgeSuggestion:
+    source_id: str
+    target_id: str
+    edge_type: EdgeType
+    confidence: float                      # LLM-assessed (0.0-1.0)
+    reason: str                            # LLM explanation
+    source_label: str
+    target_label: str
+
+class EdgeSuggester:
+    def __init__(self, ops: GraphOperations, llm_client=None)
+    async def suggest(self, max_age_days=7, min_edges=2, similarity_threshold=0.8, confidence_threshold=0.6) -> list[EdgeSuggestion]
+```
+
+**Suggestion Pipeline:**
+
+```
+suggest()
+ ├── Find "lonely" nodes: created recently, few edges
+ │   └── Parameterized Cypher with $age_duration, $min_edges
+ ├── For each lonely node:
+ │   ├── Vector similarity search via _LABEL_INDEX_MAP
+ │   ├── Filter: score >= similarity_threshold, skip self-matches
+ │   └── LLM assessment (Gemini Flash Lite):
+ │       ├── Prompt: should these be connected? what type? confidence?
+ │       ├── JSON response parsing with graceful error handling
+ │       └── Filter: confidence >= confidence_threshold
+ └── Return list[EdgeSuggestion] (never auto-applies edges)
+```
+
+#### `feedback.py` — Feedback Recording & Learning (116 lines)
+
+```python
+class FeedbackRecorder:
+    def __init__(self, ops: GraphOperations)
+    async def record(self, action: str, source_id: str, target_id: str, reason: str | None) -> str
+
+class RejectionFilter:
+    def __init__(self, ops: GraphOperations)
+    async def load(self) -> None
+    def would_reject(self, source_id: str, target_id: str) -> bool
+```
+
+**Key Design Decisions:**
+
+- Feedback stored as `Feedback` nodes with composite `target_id` = `"source_id|target_id"` (pipe-delimited)
+- `RejectionFilter.load()` queries all `edge_rejected` feedback, stores bidirectional pairs in a `set`
+- `would_reject()` checks both `(A,B)` and `(B,A)` directions — O(1) lookup
+- Fail-open: `would_reject()` returns `False` if `load()` was never called
+
+#### `consolidation.py` — Consolidation Engine (283 lines)
+
+```python
+@dataclass
+class ConsolidationReport:
+    duplicates_merged: int = 0
+    orphans_pruned: int = 0
+    communities_rebuilt: bool = False
+    details: list[dict[str, Any]]          # Per-merge action details
+
+class ConsolidationEngine:
+    def __init__(self, ops: GraphOperations)
+    async def consolidate(self, similarity_threshold=0.95, orphan_age_days=30, rebuild_communities=True) -> ConsolidationReport
+```
+
+**Consolidation Pipeline:**
+
+```
+consolidate()
+ ├── Step 1: Duplicate Merge
+ │   ├── Fetch all Entity nodes with embeddings
+ │   ├── Vector search (top-5) per entity → find pairs above threshold
+ │   ├── Union-find with path compression → transitive clusters
+ │   ├── Primary selection: longest description, earliest created_at
+ │   └── For each secondary: transfer edges → DETACH DELETE
+ │
+ ├── Step 2: Orphan Prune
+ │   └── DELETE nodes with zero edges AND created_at > orphan_age_days
+ │
+ └── Step 3: Community Rebuild Signal
+     └── No-op stub (returns True) — actual Leiden triggered externally
+```
+
+---
+
 ## 7. Knowledge Graph Schema
 
 ### Node Labels and Their Unique Keys
@@ -1429,11 +1634,15 @@ Community membership edges (`BELONGS_TO`) carry metadata consistent with all oth
 | `tests/test_retrieval/test_local_search.py` | 26 | Unit (mocked) | No | No |
 | `tests/test_retrieval/test_global_search.py` | 26 | Unit (mocked) | No | No |
 | `tests/test_retrieval/test_hybrid_search.py` | 43 | Unit (mocked) | No | No |
-| `tests/test_api.py` | 17 | Integration | Yes | No (mocked) |
+| `tests/test_api.py` | 31 | Integration | Yes | No (mocked) |
 | `tests/test_evaluation/test_benchmark.py` | 16 | Unit (mocked) | No | No |
 | `tests/test_evaluation/test_judge.py` | 39 | Unit (mocked) | No | No |
 | `tests/test_evaluation/test_reporter.py` | 43 | Unit (mocked) | No | No |
-| **Total** | **414** | | | |
+| `tests/test_maintenance/test_staleness.py` | 17 | Unit (mocked) | No | No |
+| `tests/test_maintenance/test_edge_suggester.py` | 25 | Unit (mocked) | No | No |
+| `tests/test_maintenance/test_feedback.py` | 23 | Unit (mocked) | No | No |
+| `tests/test_maintenance/test_consolidation.py` | 20 | Unit (mocked) | No | No |
+| **Total** | **513** | | | |
 
 ### Running Tests
 
@@ -1452,6 +1661,9 @@ uv run pytest tests/test_retrieval/ tests/test_community/ tests/test_ingestion/t
 
 # Phase 3 evaluation + Pipeline A tests only
 uv run pytest tests/test_evaluation/ tests/test_ingestion/test_pipeline_a.py -v
+
+# Phase 4 maintenance tests only
+uv run pytest tests/test_maintenance/ -v
 
 # Graph integration tests only
 uv run pytest tests/test_graph/ -v
@@ -1505,14 +1717,14 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 
 ## 9. Development Roadmap
 
-### Current Status: Phase 3 Complete
+### Current Status: Phase 4 Complete
 
 | Phase | Status | Description |
 |---|---|---|
 | **Phase 1: Foundation** | Complete | Schema, parser, embeddings, Pipeline B, API |
 | **Phase 2: Full Retrieval** | Complete | LLM extraction, community detection, tri-mode retrieval |
 | **Phase 3: MS-GraphRAG + Evaluation** | Complete | Pipeline A, evaluation harness, A/B comparison |
-| Phase 4: Maintenance Agent | Planned | Staleness detection, edge suggestion, feedback learning |
+| **Phase 4: Maintenance Agent** | Complete | Staleness detection, edge suggestion, feedback learning, consolidation |
 | Phase 5: Interface Expansion | Planned | MCP server, conversation ingestion, web UI |
 
 ### Phase 2 Tasks (Completed)
@@ -1533,12 +1745,13 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 - Task 21: Evaluation Benchmark + LLM Judge — 425 lines, 55 tests
 - Task 22: Evaluation Reporter — 569 lines, 43 tests
 
-### Phase 4 Tasks (Next)
+### Phase 4 Tasks (Completed)
 
-- Task 23: Staleness Detector (check CodeSymbol file existence, tag stale)
-- Task 24: Edge Suggester (find lonely nodes, LLM-assessed relationship proposals)
-- Task 25: Feedback Loop (user accept/reject → weight adjustment)
-- Task 26: Maintenance Agent (orchestrate staleness → suggest → feedback)
+- Task 23: Staleness Detector — 159 lines, 17 tests
+- Task 24: Edge Suggester — 234 lines, 25 tests
+- Task 25: Feedback Recording + Rejection Filter — 116 lines, 23 tests
+- Task 26: Consolidation Engine — 283 lines, 20 tests
+- Task 27: Wire maintenance into MemoryGraph API — 341 lines total, 31 tests (14 new)
 
 ### Phase 3 Test Highlights
 
@@ -1554,6 +1767,20 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 | **Reporter** | `TestWilcoxon` (6 tests) | Small sample guard, identical scores, scipy fallback, mismatched lengths |
 | **Reporter** | `TestGenerateReport` (18 tests) | Full report rendering, per-query tables, aggregate stats, significance, recommendation |
 
+### Phase 4 Test Highlights
+
+| Test Area | Key Tests | What's Verified |
+|---|---|---|
+| **Staleness Detector** | `TestScan` (10 tests) | File existence checks, regex relocation, stale tagging, idempotent already-stale, skip directories |
+| **Staleness Detector** | `TestSymbolFinding` (4 tests) | Regex patterns for def/class/method, whitespace handling, .py-only scanning |
+| **Edge Suggester** | `TestSuggest` (12 tests) | Lonely node discovery, vector similarity, LLM assessment, self-loop prevention, confidence filtering |
+| **Edge Suggester** | `TestLLMParsing` (8 tests) | JSON response parsing, missing fields, malformed responses, graceful error handling |
+| **Feedback** | `TestFeedbackRecorder` (10 tests) | Accept/reject recording, composite target_id, Cypher MERGE, reason propagation |
+| **Feedback** | `TestRejectionFilter` (13 tests) | Bidirectional pair checking, fail-open before load(), malformed target_id handling |
+| **Consolidation** | `TestMergeDuplicates` (8 tests) | Vector search, union-find clustering, primary selection, edge transfer, self-loop prevention |
+| **Consolidation** | `TestOrphanPruning` (4 tests) | Age threshold, zero-edge detection, count reporting |
+| **API Maintenance** | 14 tests | run_maintenance() flag routing, ValueError on missing project_root, suggestion serialization, feedback recording |
+
 ### Known Limitations
 
 - **Edge confidence approximation**: `LocalSearch._expand_graph()` assigns `min_confidence` as the `edge_confidence` for traversal neighbours because `GraphOperations.traverse()` does not return per-edge confidence. This makes the reranker's edge confidence signal a constant for graph-expanded nodes. A future improvement would expose actual path confidence from the traversal query.
@@ -1561,6 +1788,9 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 - **Single-level communities**: Community detection currently runs at a single level (default 0). Hierarchical multi-level detection is supported by the `level` parameter but not yet exercised by the summarizer or retrieval pipeline.
 - **Synchronous LLM judge**: `LLMJudge.judge()` calls Gemini synchronously, blocking the event loop. For batch evaluation workflows, consider running in a thread pool via `asyncio.to_thread()`.
 - **Token cost tracking**: The evaluation reporter compares latency but does not yet track LLM token costs per pipeline (API call tracking deferred).
+- **Synchronous LLM edge assessment**: `EdgeSuggester` calls Gemini synchronously for each candidate pair. For graphs with many lonely nodes, consider batching or `asyncio.to_thread()`.
+- **Community rebuild stub**: `ConsolidationEngine._rebuild_communities()` is a no-op that returns `True`. Actual Leiden re-detection is triggered externally via the community module.
+- **O(N^2) duplicate detection**: `ConsolidationEngine._merge_duplicates()` performs a vector search per entity node. For very large graphs, consider a batch vector similarity index query.
 
 Full 31-task implementation plan: `docs/plans/2026-03-07-graphrag-agentic-memory-implementation.md`
 
