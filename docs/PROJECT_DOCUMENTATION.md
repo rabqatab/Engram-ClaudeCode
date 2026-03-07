@@ -1,6 +1,6 @@
 # Agentic Memory — Project Documentation
 
-**Version:** 0.1.0 (Phase 1: Foundation)
+**Version:** 0.2.0 (Phase 2: Full Retrieval)
 **Python:** >=3.12
 **License:** Unlicensed (private project)
 
@@ -17,7 +17,9 @@
    - 6.1 [Data Models (`src/agentic_memory/models/`)](#61-data-models)
    - 6.2 [Graph Database Layer (`src/agentic_memory/graph/`)](#62-graph-database-layer)
    - 6.3 [Ingestion Pipeline (`src/agentic_memory/ingestion/`)](#63-ingestion-pipeline)
-   - 6.4 [Public API (`src/agentic_memory/api.py`)](#64-public-api)
+   - 6.4 [Community Detection & Summarization (`src/agentic_memory/community/`)](#64-community-detection--summarization)
+   - 6.5 [Retrieval Pipeline (`src/agentic_memory/retrieval/`)](#65-retrieval-pipeline)
+   - 6.6 [Public API (`src/agentic_memory/api.py`)](#66-public-api)
 7. [Knowledge Graph Schema](#7-knowledge-graph-schema)
 8. [Testing](#8-testing)
 9. [Development Roadmap](#9-development-roadmap)
@@ -41,10 +43,22 @@ Phase 1 implements the **write path** — the ability to ingest structured docum
 - **Neo4j Graph Storage**: Typed nodes with vector indexes, uniqueness constraints, and CRUD operations
 - **Public Python API**: `MemoryGraph` class for document ingestion and memory storage
 
-### Planned Capabilities (Phases 2-5)
+### What Phase 2 Delivers
 
-- Tri-mode retrieval engine (local vector + global community + hybrid)
-- LLM entity extraction for unstructured content
+Phase 2 implements the **read path** — tri-mode retrieval that combines vector search, graph traversal, and community analysis:
+
+- **LLM Entity Extractor**: Gemini 3.1 Flash Lite extracts entities and relationships from unstructured text, complementing the deterministic parser
+- **Community Detection**: Leiden algorithm clusters graph nodes into communities, stored as `Community` nodes with `BELONGS_TO` edges
+- **Community Summarizer**: Gemini 3 Pro generates natural-language summaries for each community, with embedded vectors for semantic search
+- **Query Classifier**: Heuristic-based routing that classifies queries as LOCAL (specific code/file references), GLOBAL (broad/summary questions), or HYBRID (mixed signals)
+- **Graph Reranker**: 5-signal weighted scoring system that combines vector similarity, edge confidence, hop distance, freshness, and explicit edge bonuses
+- **Local Search**: Multi-index vector search across 4 node types, followed by N-hop graph expansion, deduplication, and reranking
+- **Global Search**: Community-level vector search returning summaries and top member entities per community
+- **Hybrid Search**: Parallel local + global execution with Reciprocal Rank Fusion (RRF) merging and token-budget-aware context assembly
+- **Fully wired API**: `MemoryGraph.query()` now routes through the classifier to the appropriate search mode and returns structured `QueryResult` objects
+
+### Planned Capabilities (Phases 3-5)
+
 - MS-GraphRAG parallel pipeline for A/B evaluation
 - Self-healing maintenance agent with feedback learning
 - MCP server for cross-client access
@@ -55,48 +69,76 @@ Phase 1 implements the **write path** — the ability to ingest structured docum
 ## 2. Architecture
 
 ```
-┌────────────────────────────────────────────────────────────┐
-│                     Public API Layer                        │
-│                                                            │
-│   MemoryGraph                                              │
-│   ├── ingest_document(filepath)                            │
-│   ├── remember(content, key, scope)                        │
-│   └── query(query_text, mode)  [Phase 2 placeholder]      │
-│                                                            │
-├────────────────────────────────────────────────────────────┤
-│                   Ingestion Pipeline Layer                  │
-│                                                            │
-│   PipelineB (Structure-First)                              │
-│   ├── StructuredParser ─── deterministic markdown parsing  │
-│   └── EmbeddingService ─── Gemini vector generation        │
-│                                                            │
-├────────────────────────────────────────────────────────────┤
-│                  Graph Database Layer                       │
-│                                                            │
-│   GraphOperations                                          │
-│   ├── upsert_node() ──── MERGE-based idempotent writes    │
-│   ├── create_edge() ──── typed relationship creation       │
-│   ├── traverse() ─────── N-hop neighbor discovery          │
-│   └── vector_search() ── cosine similarity via index       │
-│                                                            │
-│   GraphClient ─────────── async Neo4j driver wrapper       │
-│   Schema ──────────────── constraints + vector indexes     │
-│                                                            │
-├────────────────────────────────────────────────────────────┤
-│                    Data Models Layer                        │
-│                                                            │
-│   9 Node Types: CodeSymbol, DocChunk, Entity, Memory,      │
-│                 Community, Conversation, ConversationTurn,  │
-│                 Feedback + NodeBase                         │
-│   1 Edge Model: GraphEdge with 20 EdgeType variants        │
-│                                                            │
-└────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│                        Public API Layer                          │
+│                                                                  │
+│   MemoryGraph                                                    │
+│   ├── ingest_document(filepath)                                  │
+│   ├── remember(content, key, scope)                              │
+│   └── query(query_text, mode) → QueryResult                     │
+│                                                                  │
+├──────────────────────────────────────────────────────────────────┤
+│                     Retrieval Pipeline Layer                      │
+│                                                                  │
+│   QueryClassifier ─── heuristic routing (LOCAL/GLOBAL/HYBRID)    │
+│                                                                  │
+│   ┌─ LocalSearch ───────────────────────────────────────┐        │
+│   │  embed → multi-index vector search → graph expand   │        │
+│   │  → deduplicate → rerank (5-signal weighted scoring) │        │
+│   └─────────────────────────────────────────────────────┘        │
+│                                                                  │
+│   ┌─ GlobalSearch ──────────────────────────────────────┐        │
+│   │  embed → community vector search → member lookup    │        │
+│   └─────────────────────────────────────────────────────┘        │
+│                                                                  │
+│   ┌─ HybridSearch ──────────────────────────────────────┐        │
+│   │  local ∥ global → RRF fusion → token budget assembly│        │
+│   └─────────────────────────────────────────────────────┘        │
+│                                                                  │
+├──────────────────────────────────────────────────────────────────┤
+│                  Community Detection Layer                        │
+│                                                                  │
+│   CommunityDetector ─── Leiden algorithm via igraph              │
+│   CommunitySummarizer ── Gemini 3 Pro summary generation         │
+│                                                                  │
+├──────────────────────────────────────────────────────────────────┤
+│                   Ingestion Pipeline Layer                        │
+│                                                                  │
+│   PipelineB (Structure-First)                                    │
+│   ├── StructuredParser ─── deterministic markdown parsing        │
+│   └── EmbeddingService ─── Gemini vector generation              │
+│                                                                  │
+│   LLMExtractor ─── Gemini 3.1 Flash Lite entity extraction       │
+│                                                                  │
+├──────────────────────────────────────────────────────────────────┤
+│                  Graph Database Layer                             │
+│                                                                  │
+│   GraphOperations                                                │
+│   ├── upsert_node() ──── MERGE-based idempotent writes           │
+│   ├── create_edge() ──── typed relationship creation             │
+│   ├── traverse() ─────── N-hop neighbor discovery                │
+│   └── vector_search() ── cosine similarity via index             │
+│                                                                  │
+│   GraphClient ─────────── async Neo4j driver wrapper             │
+│   Schema ──────────────── constraints + vector indexes           │
+│                                                                  │
+├──────────────────────────────────────────────────────────────────┤
+│                    Data Models Layer                              │
+│                                                                  │
+│   9 Node Types: CodeSymbol, DocChunk, Entity, Memory,            │
+│                 Community, Conversation, ConversationTurn,        │
+│                 Feedback + NodeBase                               │
+│   1 Edge Model: GraphEdge with 20 EdgeType variants              │
+│                                                                  │
+└──────────────────────────────────────────────────────────────────┘
           │                                    │
           ▼                                    ▼
    ┌─────────────┐                    ┌──────────────┐
    │   Neo4j 5   │                    │  Gemini API  │
    │  Graph DB   │                    │  Embeddings  │
-   └─────────────┘                    └──────────────┘
+   └─────────────┘                    │  Extraction  │
+                                      │  Summarizer  │
+                                      └──────────────┘
 ```
 
 ### Design Principles
@@ -109,6 +151,8 @@ Phase 1 implements the **write path** — the ability to ingest structured docum
 | **Configuration via environment** | `pydantic-settings` with `AGENTIC_MEMORY_` prefix for all config values |
 | **Dual confidence model** | Explicit edges (from linking guide) carry `confidence: 1.0`; LLM-extracted edges carry `0.0-1.0` |
 | **Separation of concerns** | Models know nothing about Neo4j; graph layer knows nothing about parsing; API orchestrates |
+| **Graceful degradation** | Search indexes that fail don't abort the pipeline; `asyncio.gather(return_exceptions=True)` isolates failures |
+| **Pure scoring functions** | Reranker and RRF are stateless pure functions with no I/O — easy to test and tune |
 
 ---
 
@@ -131,7 +175,7 @@ agentic-memory/
 │   └── agentic_memory/                     # Main Python package
 │       ├── __init__.py                     # Package init, exports __version__
 │       ├── config.py                       # Settings class (pydantic-settings)
-│       ├── api.py                          # MemoryGraph public API
+│       ├── api.py                          # MemoryGraph public API + QueryResult
 │       │
 │       ├── models/                         # Pydantic data models
 │       │   ├── __init__.py                 # Re-exports all models
@@ -142,18 +186,32 @@ agentic-memory/
 │       │   ├── __init__.py                 # Re-exports GraphClient, setup_schema, GraphOperations
 │       │   ├── client.py                   # Async Neo4j driver wrapper
 │       │   ├── schema.py                   # Constraints, indexes, vector index creation
-│       │   └── operations.py               # CRUD: upsert, edge creation, traversal, vector search
+│       │   └── operations.py              # CRUD: upsert, edge creation, traversal, vector search
 │       │
-│       └── ingestion/                      # Document ingestion pipelines
+│       ├── ingestion/                      # Document ingestion pipelines
+│       │   ├── __init__.py                 # Package docstring
+│       │   ├── structured_parser.py        # Markdown → nodes + edges (deterministic)
+│       │   ├── embeddings.py               # Gemini embedding generation
+│       │   ├── pipeline_b.py               # Structure-First pipeline orchestrator
+│       │   └── llm_extractor.py            # Gemini 3.1 Flash Lite entity extraction [Phase 2]
+│       │
+│       ├── community/                      # Community detection & summarization [Phase 2]
+│       │   ├── __init__.py                 # Package docstring
+│       │   ├── detection.py                # Leiden algorithm via igraph + leidenalg
+│       │   └── summarizer.py               # Gemini 3 Pro community summarization
+│       │
+│       └── retrieval/                      # Tri-mode retrieval engine [Phase 2]
 │           ├── __init__.py                 # Package docstring
-│           ├── structured_parser.py        # Markdown → nodes + edges (deterministic)
-│           ├── embeddings.py               # Gemini embedding generation
-│           └── pipeline_b.py               # Structure-First pipeline orchestrator
+│           ├── classifier.py               # Query routing: LOCAL / GLOBAL / HYBRID
+│           ├── reranker.py                 # 5-signal weighted graph-aware reranker
+│           ├── local_search.py             # Vector search + graph expansion + reranking
+│           ├── global_search.py            # Community summary search + member lookup
+│           └── hybrid_search.py            # Parallel local+global with RRF fusion
 │
 └── tests/
     ├── conftest.py                         # Shared fixtures (Neo4j connection, clean_db)
     ├── test_models.py                      # Node + edge model tests (13 tests)
-    ├── test_api.py                         # MemoryGraph API tests (2 tests)
+    ├── test_api.py                         # MemoryGraph API tests (17 tests)
     │
     ├── fixtures/
     │   └── sample_structured_doc.md        # Test fixture: linking-guide-compliant markdown
@@ -164,25 +222,43 @@ agentic-memory/
     │   ├── test_schema.py                  # Schema setup tests (3 tests)
     │   └── test_operations.py              # CRUD operation tests (5 tests)
     │
-    └── test_ingestion/                     # Ingestion pipeline tests
+    ├── test_ingestion/                     # Ingestion pipeline tests
+    │   ├── __init__.py
+    │   ├── test_structured_parser.py       # Parser tests (7 tests)
+    │   ├── test_embeddings.py              # Embedding service tests (2 tests)
+    │   ├── test_pipeline_b.py              # Pipeline B integration tests (2 tests)
+    │   └── test_llm_extractor.py           # LLM extractor tests (38 tests) [Phase 2]
+    │
+    ├── test_community/                     # Community layer tests [Phase 2]
+    │   ├── __init__.py
+    │   ├── test_detection.py               # Leiden detection tests (8 tests)
+    │   └── test_summarizer.py              # Summarizer tests (11 tests)
+    │
+    └── test_retrieval/                     # Retrieval pipeline tests [Phase 2]
         ├── __init__.py
-        ├── test_structured_parser.py       # Parser tests (7 tests)
-        ├── test_embeddings.py              # Embedding service tests (2 tests)
-        └── test_pipeline_b.py              # Pipeline B integration tests (2 tests)
+        ├── test_classifier.py              # Query classifier tests (38 tests)
+        ├── test_reranker.py                # Reranker tests (35 tests)
+        ├── test_local_search.py            # Local search pipeline tests (26 tests)
+        ├── test_global_search.py           # Global search pipeline tests (26 tests)
+        └── test_hybrid_search.py           # Hybrid search + RRF tests (43 tests)
 ```
 
 ### Subdirectory Summary
 
 | Subdirectory | Purpose | Files | Key Exports |
 |---|---|---|---|
-| `src/agentic_memory/` | Package root | 3 | `__version__`, `Settings`, `MemoryGraph` |
+| `src/agentic_memory/` | Package root | 3 | `__version__`, `Settings`, `MemoryGraph`, `QueryResult` |
 | `src/agentic_memory/models/` | Pydantic data models for all graph entities | 3 | `NodeBase`, `CodeSymbol`, `DocChunk`, `Entity`, `Memory`, `Community`, `Conversation`, `ConversationTurn`, `Feedback`, `EdgeType`, `GraphEdge` |
 | `src/agentic_memory/graph/` | Neo4j database abstraction layer | 4 | `GraphClient`, `setup_schema`, `GraphOperations` |
-| `src/agentic_memory/ingestion/` | Document parsing and ingestion pipelines | 4 | `parse_structured_doc`, `parse_markdown_sections`, `EmbeddingService`, `PipelineB` |
+| `src/agentic_memory/ingestion/` | Document parsing, LLM extraction, ingestion pipelines | 5 | `parse_structured_doc`, `parse_markdown_sections`, `EmbeddingService`, `PipelineB`, `LLMExtractor`, `ExtractedData` |
+| `src/agentic_memory/community/` | Leiden community detection and LLM summarization | 3 | `CommunityDetector`, `CommunitySummarizer` |
+| `src/agentic_memory/retrieval/` | Tri-mode retrieval engine (local, global, hybrid) | 6 | `QueryMode`, `classify_query`, `ScoredCandidate`, `rerank`, `LocalSearch`, `GlobalSearch`, `CommunityResult`, `HybridSearch`, `HybridResult` |
 | `tests/` | Test root with shared fixtures | 3 | Pytest fixtures: `neo4j_uri`, `neo4j_credentials`, `neo4j_driver`, `clean_db` |
 | `tests/fixtures/` | Static test data | 1 | `sample_structured_doc.md` |
 | `tests/test_graph/` | Graph layer integration tests | 4 | 10 tests requiring live Neo4j |
-| `tests/test_ingestion/` | Ingestion pipeline tests | 4 | 11 tests (7 unit, 2 mocked, 2 integration) |
+| `tests/test_ingestion/` | Ingestion pipeline tests | 5 | 49 tests (45 unit, 2 mocked, 2 integration) |
+| `tests/test_community/` | Community detection and summarizer tests | 3 | 19 tests (8 integration, 11 mocked) |
+| `tests/test_retrieval/` | Retrieval pipeline tests | 6 | 168 tests (all unit with mocked dependencies) |
 | `docs/plans/` | Design documents and implementation plans | 2 | Approved design, 31-task plan |
 
 ---
@@ -193,7 +269,7 @@ agentic-memory/
 
 - **Python 3.12+**
 - **Neo4j 5.x** (via Docker or local install)
-- **Google Gemini API key** (for embedding generation)
+- **Google Gemini API key** (for embedding generation, entity extraction, and community summarization)
 
 ### Quick Start
 
@@ -237,6 +313,18 @@ async def main():
         scope="global",
     )
 
+    # Query the knowledge graph (auto-classifies mode)
+    result = await memory.query("How does the authentication system work?")
+    print(f"Mode: {result.mode}")
+    for r in result.results:
+        print(f"  {r['node_id']}: {r['score']:.3f}")
+    for cs in result.community_summaries:
+        print(f"  Community: {cs['summary']}")
+
+    # Force a specific retrieval mode
+    local_result = await memory.query("refresh_token() in auth/service.py", mode="LOCAL")
+    global_result = await memory.query("Give me an architecture overview", mode="GLOBAL")
+
     await memory.close()
 
 asyncio.run(main())
@@ -256,7 +344,7 @@ All settings are managed via `src/agentic_memory/config.py` using `pydantic-sett
 | `gemini_api_key` | `AGENTIC_MEMORY_GEMINI_API_KEY` | str | `""` | Google Gemini API key |
 | `gemini_embedding_model` | `AGENTIC_MEMORY_GEMINI_EMBEDDING_MODEL` | str | `gemini-embedding-001` | Embedding model identifier |
 | `gemini_extraction_model` | `AGENTIC_MEMORY_GEMINI_EXTRACTION_MODEL` | str | `gemini-3.1-flash-lite` | LLM for entity extraction |
-| `gemini_judge_model` | `AGENTIC_MEMORY_GEMINI_JUDGE_MODEL` | str | `gemini-3-pro` | LLM for evaluation judging |
+| `gemini_judge_model` | `AGENTIC_MEMORY_GEMINI_JUDGE_MODEL` | str | `gemini-3-pro` | LLM for evaluation judging and community summarization |
 | `embedding_dimensions` | `AGENTIC_MEMORY_EMBEDDING_DIMENSIONS` | int | `3072` | Vector embedding dimensionality |
 | `default_retrieval_mode` | `AGENTIC_MEMORY_DEFAULT_RETRIEVAL_MODE` | str | `hybrid` | Default query routing mode |
 | `default_top_k` | `AGENTIC_MEMORY_DEFAULT_TOP_K` | int | `10` | Number of results to return |
@@ -506,7 +594,7 @@ LABEL_KEYS = {
 
 **Directory:** `src/agentic_memory/ingestion/`
 
-This subdirectory handles converting external content (documents, text) into graph nodes and edges. Currently implements Pipeline B (Structure-First); Pipeline A (MS-GraphRAG) is planned for Phase 3.
+This subdirectory handles converting external content (documents, text) into graph nodes and edges. Implements Pipeline B (Structure-First) for structured documents and the LLM Extractor for unstructured text. Pipeline A (MS-GraphRAG) is planned for Phase 3.
 
 #### `structured_parser.py` — Deterministic Markdown Parser (249 lines)
 
@@ -628,27 +716,368 @@ parse_structured_doc() ──▶ list of {DocChunk, CodeSymbol, Edge} descriptor
 
 Cross-document references (e.g., `auth-bugs.md#refresh-failure` when only `auth.md` was ingested) are silently skipped. They will be resolved when the referenced document is ingested later.
 
----
+#### `llm_extractor.py` — LLM Entity Extraction (184 lines) [Phase 2]
 
-### 6.4 Public API
-
-**File:** `src/agentic_memory/api.py` (65 lines)
+Extracts entities and relationships from unstructured text using Gemini 3.1 Flash Lite. This complements the deterministic structured parser — the parser handles linking-guide-compliant documents, while the LLM extractor handles free-form text.
 
 ```python
+@dataclass
+class ExtractedData:
+    entities: list[Entity] = field(default_factory=list)
+    edges: list[GraphEdge] = field(default_factory=list)
+
+class LLMExtractor:
+    def __init__(self, api_key: str | None = None)
+    def extract(self, text: str) -> ExtractedData
+```
+
+**Extraction Prompt:**
+
+The prompt instructs Gemini to extract entities (people, technologies, concepts, patterns, decisions, bugs) and relationships (uses, implements, caused_by, solved_by, related_to, depends_on, references, mentions), returning raw JSON.
+
+**Internal Components:**
+
+| Function | Purpose |
+|---|---|
+| `_strip_code_fence(text)` | Removes markdown ````json` fences that LLMs sometimes add around JSON responses |
+| `_parse_response(text)` | Defensive JSON parsing into `ExtractedData`; handles malformed responses, missing keys, non-list values |
+| `_map_relation(relation)` | Maps 8 free-form relation strings to `EdgeType` enum values, with fallback to `RELATED_TO` |
+| `_clamp_confidence(value)` | Clamps confidence to `[0.0, 1.0]`, returns `1.0` for non-numeric values |
+
+**Relation Mapping:**
+
+| LLM Relation String | EdgeType |
+|---|---|
+| `uses` | `CALLS` |
+| `implements` | `IMPLEMENTS` |
+| `caused_by` | `CAUSED_BY` |
+| `solved_by` | `SOLVED_BY` |
+| `related_to` | `RELATED_TO` |
+| `depends_on` | `IMPORTS` |
+| `references` | `REFERENCES` |
+| `mentions` | `MENTIONS` |
+
+All extracted entities carry `source="llm_extractor"` and all edges carry `source="llm_extractor"` to distinguish them from Pipeline B's explicit extractions.
+
+---
+
+### 6.4 Community Detection & Summarization
+
+**Directory:** `src/agentic_memory/community/` [Phase 2]
+
+This subdirectory clusters the knowledge graph into communities using the Leiden algorithm and generates human-readable summaries for each community via Gemini 3 Pro. Community summaries are the foundation of the global search retrieval mode.
+
+#### `detection.py` — Leiden Community Detection (156 lines)
+
+```python
+class CommunityDetector:
+    def __init__(self, client: GraphClient)
+    async def detect(self, level: int = 0) -> list[str]
+```
+
+**Detection Pipeline:**
+
+```
+Neo4j Graph
+     │
+     ├── Step 0: Clean up previous communities at this level (DETACH DELETE)
+     │
+     ├── Step 1: Export graph
+     │   ├── Nodes: DocChunk, Entity, CodeSymbol, Memory
+     │   └── Edges: All relationship types EXCEPT BELONGS_TO and PARENT_OF
+     │
+     ├── Step 2: Build igraph
+     │   ├── Create undirected graph with deduped edges
+     │   └── Edge dedup: set of (min(src, tgt), max(src, tgt)) tuples
+     │
+     ├── Step 3: Run Leiden algorithm
+     │   └── leidenalg.find_partition(graph, ModularityVertexPartition)
+     │
+     └── Step 4: Write results to Neo4j
+         ├── MERGE Community nodes with UUID ids
+         └── MERGE BELONGS_TO edges with metadata:
+             source='leiden', confidence=1.0, created_at=<timestamp>
+```
+
+**Key Design Decisions:**
+
+- **Idempotent re-runs**: Previous communities at the given level are cleaned up via `DETACH DELETE` before re-running
+- **Edge deduplication**: Multiple relationship types between the same pair of nodes are collapsed into a single undirected edge to prevent modularity inflation
+- **Atomic writes**: Each community's node and `BELONGS_TO` edges are created in a single Cypher `WITH` transaction
+- **BELONGS_TO metadata**: Edges carry `source`, `confidence`, and `created_at` properties consistent with all other edges in the graph
+
+**Dependencies:** `igraph>=0.11`, `leidenalg>=0.10`
+
+#### `summarizer.py` — Community Summarization (168 lines)
+
+```python
+class CommunitySummarizer:
+    def __init__(self, client: GraphClient, embedding_service: EmbeddingService, api_key: str | None = None)
+    async def summarize_all(self) -> int
+```
+
+**Summarization Pipeline:**
+
+```
+For each Community node:
+     │
+     ├── 1. Gather member content via BELONGS_TO edges
+     │   └── Format by node type:
+     │       ├── Entity: "Entity: {name} ({type}) - {description}"
+     │       ├── DocChunk: "Document: {heading} - {content}"
+     │       ├── CodeSymbol: "Code: {name} ({kind}) in {file_path}"
+     │       ├── Memory: "Memory: {key} - {content}"
+     │       └── Other: "{name} - {description}"
+     │
+     ├── 2. Generate summary via Gemini 3 Pro (2-4 sentences)
+     │
+     ├── 3. Embed the summary via EmbeddingService
+     │
+     └── 4. Update Community node:
+         SET c.summary = $summary,
+             c.embedding = $embedding,
+             c.generated_at = $generated_at
+```
+
+- Communities with no member content are skipped with a warning
+- Failed summarization calls are logged and skipped (does not abort the batch)
+- Returns the count of successfully summarized communities
+
+---
+
+### 6.5 Retrieval Pipeline
+
+**Directory:** `src/agentic_memory/retrieval/` [Phase 2]
+
+This subdirectory implements the tri-mode retrieval engine that answers queries by combining vector similarity, graph structure, and community analysis.
+
+#### `classifier.py` — Query Routing (154 lines)
+
+Classifies incoming queries into one of three retrieval modes using heuristic pattern matching.
+
+```python
+class QueryMode(str, Enum):
+    LOCAL = "LOCAL"      # Specific code/file references
+    GLOBAL = "GLOBAL"    # Broad summary/overview questions
+    HYBRID = "HYBRID"    # Mixed signals or default
+
+def classify_query(query: str) -> QueryMode
+```
+
+**Detection Patterns:**
+
+| Category | Pattern | Examples |
+|---|---|---|
+| **Function calls** | `\b\w+\(\)` | `foo()`, `my_func()` |
+| **CamelCase symbols** | `\b[A-Z][a-z]+(?:[A-Z][a-z]+)+\b` | `MyClass`, `GraphNode` |
+| **snake_case tech terms** | `\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b` | `refresh_token`, `get_user` |
+| **File extensions** | `.py`, `.ts`, `.js`, `.jsx`, `.tsx`, `.rs`, `.go`, etc. | `auth/service.py` |
+| **File paths** | `[./~]?(?:[\w.-]+/)+[\w.-]+` | `src/auth/service.py` |
+| **Line references** | `lines?\s*\d+` | `line 42`, `lines 10` |
+| **Broad phrases** | 17 phrases | `"summarize"`, `"overview"`, `"architecture"`, `"high level"`, `"big picture"`, etc. |
+
+**Classification Logic:**
+
+1. If specific targets detected AND no broad phrases → `LOCAL`
+2. If broad phrases detected AND no specific targets → `GLOBAL`
+3. Otherwise (mixed signals or neither) → `HYBRID`
+
+LLM fallback for ambiguous queries is intentionally deferred — heuristics provide sufficient coverage for current query patterns.
+
+#### `reranker.py` — Graph-Aware Reranking (237 lines)
+
+After graph expansion produces candidate nodes, the reranker re-scores each using a 5-signal weighted formula.
+
+```python
+@dataclass
+class ScoredCandidate:
+    node_id: str
+    score: float                          # Final weighted composite score
+    properties: dict[str, Any]            # Arbitrary node properties
+    vector_similarity_score: float        # Raw vector sim (0.0-1.0)
+    edge_confidence_score: float          # Raw edge confidence (0.0-1.0)
+    hop_distance_score: float             # Transformed: 1/(1+hops)
+    node_freshness_score: float           # Transformed: 1/(1+days_old)
+    explicit_edge_bonus_score: float      # 1.0 if pipeline_b, else 0.0
+
+def compute_graph_score(candidate: dict, weights: dict | None = None, now: datetime | None = None) -> ScoredCandidate
+def rerank(candidates: list[dict], weights: dict | None = None, now: datetime | None = None) -> list[ScoredCandidate]
+```
+
+**Default Weights (sum to 1.0):**
+
+| Signal | Weight | Formula | Rationale |
+|---|---|---|---|
+| `vector_similarity` | 0.4 | Raw cosine similarity score | Primary relevance signal |
+| `edge_confidence` | 0.2 | Raw confidence from edge metadata | Explicit relationships more reliable |
+| `hop_distance` | 0.2 | `1.0 / (1.0 + max(0, hops))` | Closer nodes more relevant |
+| `node_freshness` | 0.1 | `1.0 / (1.0 + days_old)` | Recent knowledge preferred |
+| `explicit_edge_bonus` | 0.1 | `1.0` if source is `pipeline_b` | Reward structure-first edges |
+
+**Signal Key Filtering:** A module-level `_SIGNAL_KEYS` frozenset defines which candidate dict keys are scoring signals vs. node properties. Keys not in this set are passed through as `ScoredCandidate.properties`.
+
+#### `local_search.py` — Local (Specific) Search (257 lines)
+
+Local search is the retrieval mode for specific queries about code symbols, files, or targeted concepts.
+
+```python
+class LocalSearch:
+    def __init__(self, graph_ops: GraphOperations, embedding_service: EmbeddingService, indexes: list[str] | None = None)
+    async def search(self, query: str, top_k: int | None = None, hops: int | None = None, min_confidence: float | None = None, weights: dict[str, float] | None = None) -> list[ScoredCandidate]
+```
+
+**6-Step Pipeline:**
+
+```
+Query Text
+     │
+     ├── 1. Embed ─── EmbeddingService.embed(query)
+     │
+     ├── 2. Multi-Index Vector Search ─── 4 indexes, top_k×3 per index
+     │   ├── doc_chunk_embedding
+     │   ├── entity_embedding
+     │   ├── memory_embedding
+     │   └── code_symbol_embedding
+     │   (concurrent via asyncio.gather, failed indexes skipped)
+     │
+     ├── 3. Graph Expansion ─── traverse N hops from each unique candidate
+     │   (concurrent traversals, deduplicated start nodes)
+     │
+     ├── 4. Deduplication ─── per node_id:
+     │   ├── max(vector_score)
+     │   ├── max(edge_confidence)
+     │   └── min(hop_distance)
+     │
+     ├── 5. Rerank ─── compute_graph_score() for each, sort DESC
+     │
+     └── 6. Truncate ─── return top_k results
+```
+
+#### `global_search.py` — Global (Broad) Search (222 lines)
+
+Global search is the retrieval mode for broad queries about architecture, summaries, or concepts.
+
+```python
+@dataclass
+class CommunityResult:
+    community_id: str                     # UUID of the Community node
+    summary: str                          # LLM-generated summary text
+    score: float                          # Vector similarity to query
+    key_members: list[dict[str, Any]]     # Top member entities with id, name, labels, properties
+
+class GlobalSearch:
+    def __init__(self, graph_ops: GraphOperations, embedding_service: EmbeddingService, graph_client: GraphClient)
+    async def search(self, query: str, top_communities: int | None = None, members_per_community: int | None = None) -> list[CommunityResult]
+```
+
+**Pipeline:**
+
+```
+Query Text
+     │
+     ├── 1. Embed ─── EmbeddingService.embed(query)
+     │
+     ├── 2. Community Vector Search ─── community_embedding index
+     │
+     ├── 3. Member Lookup ─── concurrent per community
+     │   └── MATCH (member)-[r:BELONGS_TO]->(c:Community {id: $id})
+     │       RETURN elementId(member) AS id, labels(member), properties(member)
+     │       ORDER BY r.confidence DESC LIMIT $limit
+     │
+     └── 4. Build CommunityResult objects, sorted by score DESC
+```
+
+- Each `key_members` entry includes the member's `elementId` for consistent ID referencing across local and global results
+- Failed member lookups are isolated per community (the community is returned with an empty member list)
+- Default: 10 members per community
+
+#### `hybrid_search.py` — Hybrid Search with RRF (316 lines)
+
+Hybrid search is the default retrieval mode. It runs local and global searches in parallel, merges results with Reciprocal Rank Fusion, and assembles the final context within a token budget.
+
+```python
+@dataclass
+class HybridResult:
+    results: list[ScoredCandidate]              # RRF-fused, budget-truncated results
+    community_summaries: list[CommunityResult]  # Always included as framing context
+    total_tokens: int                           # Estimated total tokens used
+
+class HybridSearch:
+    def __init__(self, local_search: LocalSearch, global_search: GlobalSearch)
+    async def search(self, query: str, top_k: int | None = None, top_communities: int = 3, token_budget: int | None = None) -> HybridResult
+```
+
+**Pipeline:**
+
+```
+Query Text
+     │
+     ├── 1. Parallel Execution ─── asyncio.gather
+     │   ├── LocalSearch.search(query, top_k)
+     │   └── GlobalSearch.search(query, top_communities)
+     │
+     ├── 2. Flatten Community Members ─── convert to ScoredCandidate list
+     │   └── Each member scored at its parent community's vector score
+     │
+     ├── 3. Reciprocal Rank Fusion
+     │   ├── Input: [local_results, community_member_candidates]
+     │   ├── Formula: score = sum(1 / (k + rank_i)), k=60
+     │   ├── 1-based ranking per list
+     │   └── Best candidate object preserved per node_id
+     │
+     ├── 4. Token Budget Assembly
+     │   ├── Community summaries ALWAYS included first (as framing)
+     │   ├── Summary tokens counted toward budget
+     │   └── Fused results added one-by-one until budget exhausted
+     │
+     └── Return HybridResult
+```
+
+**RRF Implementation Details:**
+
+```python
+def reciprocal_rank_fusion(ranked_lists: list[list[ScoredCandidate]], k: int = 60) -> list[ScoredCandidate]
+```
+
+- Uses the standard RRF formula from the original paper (k=60)
+- When the same node appears in multiple lists, its RRF scores are summed
+- The `ScoredCandidate` object with the highest original score is preserved (for properties)
+- Candidate's `.score` attribute is replaced with its RRF score
+
+**Token Estimation:**
+
+```python
+def _estimate_tokens(text: str) -> int
+    # tokens ≈ words / 0.75  (~1.33 tokens per word)
+```
+
+---
+
+### 6.6 Public API
+
+**File:** `src/agentic_memory/api.py` (190 lines)
+
+```python
+@dataclass
+class QueryResult:
+    results: list[dict[str, Any]]               # [{node_id, score, properties}, ...]
+    community_summaries: list[dict[str, Any]]    # [{community_id, summary, score, key_members}, ...]
+    mode: str = "HYBRID"                         # The QueryMode that was used
+
 class MemoryGraph:
     def __init__(self, neo4j_uri=None, neo4j_user=None, neo4j_password=None)
     async def connect(self) -> None
     async def close(self) -> None
     async def ingest_document(self, filepath: str) -> dict[str, int]
     async def remember(self, content: str, key: str, scope="project", project=None) -> str
-    async def query(self, query_text: str, mode=None) -> list[dict]  # Phase 2
+    async def query(self, query_text: str, mode: str | None = None) -> QueryResult
 ```
 
 **Lifecycle:**
 
 ```python
 memory = MemoryGraph(neo4j_uri="bolt://localhost:7687")
-await memory.connect()    # Initializes: driver → schema → embeddings → ops → pipeline
+await memory.connect()    # Initializes all components
 # ... use memory ...
 await memory.close()      # Closes Neo4j driver
 ```
@@ -659,6 +1088,34 @@ await memory.close()      # Closes Neo4j driver
 3. `EmbeddingService()` — initialize Gemini client
 4. `GraphOperations()` — create CRUD operations handler
 5. `PipelineB()` — create ingestion pipeline with ops + embeddings
+6. `LocalSearch()` — create local search with graph ops + embeddings
+7. `GlobalSearch()` — create global search with graph ops + embeddings + client
+8. `HybridSearch()` — create hybrid search with local + global
+
+**Query Routing:**
+
+```
+query(query_text, mode=None)
+     │
+     ├── If mode is provided: use QueryMode(mode.upper())
+     │   └── Raises ValueError for invalid mode strings
+     │
+     ├── If mode is None: classify_query(query_text)
+     │
+     ├── LOCAL → LocalSearch.search() → serialize to QueryResult
+     │   └── results only, no community_summaries
+     │
+     ├── GLOBAL → GlobalSearch.search() → serialize to QueryResult
+     │   └── community_summaries only, no results
+     │
+     └── HYBRID → HybridSearch.search() → serialize to QueryResult
+         └── both results and community_summaries
+```
+
+**Serialization Helpers:**
+
+- `_serialize_scored_candidates()` — Extracts `{node_id, score, properties}` from each `ScoredCandidate`
+- `_serialize_community_results()` — Extracts `{community_id, summary, score, key_members}` from each `CommunityResult`
 
 All parameters fall back to `settings` defaults if not provided.
 
@@ -711,6 +1168,8 @@ All parameters fall back to `settings` defaults if not provided.
 
 (:DocChunk)-[:BELONGS_TO]->(:Community)          # Community membership
 (:Entity)-[:BELONGS_TO]->(:Community)
+(:CodeSymbol)-[:BELONGS_TO]->(:Community)
+(:Memory)-[:BELONGS_TO]->(:Community)
 (:Community)-[:PARENT_OF]->(:Community)          # Community hierarchy
 
 (:Memory)-[:DERIVED_FROM]->(:DocChunk|:Entity|:CodeSymbol)
@@ -721,6 +1180,16 @@ All parameters fall back to `settings` defaults if not provided.
 (:ConversationTurn)-[:DISCUSSED]->(:Entity|:CodeSymbol)
 (:Conversation)-[:RESULTED_IN]->(:DocChunk|:Memory)
 ```
+
+### BELONGS_TO Edge Metadata (Phase 2)
+
+Community membership edges (`BELONGS_TO`) carry metadata consistent with all other edges:
+
+| Property | Value | Description |
+|---|---|---|
+| `source` | `"leiden"` | Detection algorithm that created the membership |
+| `confidence` | `1.0` | Leiden produces hard assignments |
+| `created_at` | ISO 8601 timestamp | When the community was detected |
 
 ---
 
@@ -737,23 +1206,37 @@ All parameters fall back to `settings` defaults if not provided.
 | `tests/test_ingestion/test_structured_parser.py` | 7 | Unit | No | No |
 | `tests/test_ingestion/test_embeddings.py` | 2 | Unit (mocked) | No | No |
 | `tests/test_ingestion/test_pipeline_b.py` | 2 | Integration | Yes | No (mocked) |
-| `tests/test_api.py` | 2 | Integration | Yes | No (mocked) |
-| **Total** | **36** | | | |
+| `tests/test_ingestion/test_llm_extractor.py` | 38 | Unit (mocked) | No | No |
+| `tests/test_community/test_detection.py` | 8 | Integration | Yes | No |
+| `tests/test_community/test_summarizer.py` | 11 | Unit (mocked) | No | No |
+| `tests/test_retrieval/test_classifier.py` | 38 | Unit | No | No |
+| `tests/test_retrieval/test_reranker.py` | 35 | Unit | No | No |
+| `tests/test_retrieval/test_local_search.py` | 26 | Unit (mocked) | No | No |
+| `tests/test_retrieval/test_global_search.py` | 26 | Unit (mocked) | No | No |
+| `tests/test_retrieval/test_hybrid_search.py` | 43 | Unit (mocked) | No | No |
+| `tests/test_api.py` | 17 | Integration | Yes | No (mocked) |
+| **Total** | **276** | | | |
 
 ### Running Tests
 
 ```bash
 # All tests (requires Neo4j running)
-pytest -v
+uv run pytest -v
 
 # Unit tests only (no Neo4j needed)
-pytest tests/test_models.py tests/test_ingestion/test_structured_parser.py tests/test_ingestion/test_embeddings.py -v
+uv run pytest tests/test_models.py tests/test_ingestion/ tests/test_retrieval/ -v
+
+# Phase 1 tests only
+uv run pytest tests/test_models.py tests/test_graph/ tests/test_ingestion/test_structured_parser.py tests/test_ingestion/test_embeddings.py tests/test_ingestion/test_pipeline_b.py -v
+
+# Phase 2 retrieval tests only
+uv run pytest tests/test_retrieval/ tests/test_community/ tests/test_ingestion/test_llm_extractor.py -v
 
 # Graph integration tests only
-pytest tests/test_graph/ -v
+uv run pytest tests/test_graph/ -v
 
 # With coverage
-pytest --cov=agentic_memory --cov-report=term-missing
+uv run pytest --cov=agentic_memory --cov-report=term-missing
 ```
 
 ### Test Fixtures
@@ -771,36 +1254,69 @@ pytest --cov=agentic_memory --cov-report=term-missing
 
 ### Mocking Strategy
 
-- **Gemini API** is always mocked in tests via `unittest.mock.patch`
+- **Gemini API** is always mocked in tests via `unittest.mock.patch` or `unittest.mock.MagicMock`
 - Mock embeddings return `[0.1] * 3072` (fixed-length float vectors)
-- **Neo4j** is NOT mocked — tests use a real Neo4j instance for integration verification
+- **Neo4j** is NOT mocked for graph and API tests — uses a real Neo4j instance for integration verification
+- **Neo4j IS mocked** for retrieval pipeline tests — `AsyncMock` instances of `GraphOperations` and `GraphClient` enable fast, isolated unit testing of the search logic
 - The `clean_db` fixture ensures test isolation by wiping all data between tests
+- **Gemini genai client** is mocked via `patch("agentic_memory.ingestion.llm_extractor.genai")` for LLM extractor tests and `patch("agentic_memory.community.summarizer.genai")` for summarizer tests
+
+### Phase 2 Test Highlights
+
+| Test Area | Key Tests | What's Verified |
+|---|---|---|
+| **LLM Extractor** | `TestParseResponse` (14 tests) | Malformed JSON, missing keys, code fences, confidence clamping |
+| **LLM Extractor** | `TestMapRelation` (4 tests) | All 8 relation mappings, case insensitivity, whitespace |
+| **LLM Extractor** | `TestLLMExtractor` (10 tests) | API errors, empty responses, confidence propagation, model selection |
+| **Community Detection** | 8 tests | Graph export, igraph construction, edge dedup, Leiden partitioning, MERGE writes |
+| **Community Summarizer** | 11 tests | Member gathering, node-type-specific formatting, Gemini call, embedding storage |
+| **Query Classifier** | 38 tests (parametrized) | All regex patterns, broad phrases, mixed signals, edge cases |
+| **Reranker** | `TestScoringFormula` (8 tests) | Known values with exact numerical assertions |
+| **Reranker** | `TestEdgeCases` (12 tests) | Missing fields, ISO string dates, naive datetimes, property passthrough |
+| **Local Search** | `TestGraphExpansion` (5 tests) | Dedup starts, concurrent traversals, failure isolation |
+| **Local Search** | `TestDeduplication` (3 tests) | Max vector_score, max edge_confidence, min hop_distance |
+| **Global Search** | 26 tests | Community vector search, concurrent member fetch, error isolation |
+| **Hybrid Search** | `TestRRF` (10 tests) | Exact RRF formula verification, multi-list fusion, k parameter |
+| **Hybrid Search** | `TestAssembleContext` (4 tests) | Token budget enforcement, summary inclusion, truncation |
+| **API Query** | 15 tests | Mode routing, classifier integration, serialization, invalid mode error |
 
 ---
 
 ## 9. Development Roadmap
 
-### Current Status: Phase 1 Complete
+### Current Status: Phase 2 Complete
 
 | Phase | Status | Description |
 |---|---|---|
 | **Phase 1: Foundation** | Complete | Schema, parser, embeddings, Pipeline B, API |
-| Phase 2: Full Retrieval | Planned | LLM extraction, community detection, tri-mode retrieval |
+| **Phase 2: Full Retrieval** | Complete | LLM extraction, community detection, tri-mode retrieval |
 | Phase 3: MS-GraphRAG | Planned | Pipeline A, evaluation harness, A/B comparison |
 | Phase 4: Maintenance Agent | Planned | Staleness detection, edge suggestion, feedback learning |
 | Phase 5: Interface Expansion | Planned | MCP server, conversation ingestion, web UI |
 
-### Phase 2 Tasks (Next)
+### Phase 2 Tasks (Completed)
 
-- Task 11: LLM Entity Extractor (Gemini 3.1 Flash Lite)
-- Task 12: Community Detection (Leiden algorithm)
-- Task 13: Community Summarizer (Gemini 3 Pro)
-- Task 14: Query Classifier (SPECIFIC / BROAD / HYBRID)
-- Task 15: Graph Reranker (weighted scoring)
-- Task 16: Local Search (vector + graph expansion)
-- Task 17: Global Search (community summaries)
-- Task 18: Hybrid Search (Reciprocal Rank Fusion)
-- Task 19: Wire retrieval into MemoryGraph API
+- Task 11: LLM Entity Extractor (Gemini 3.1 Flash Lite) — 184 lines, 38 tests
+- Task 12: Community Detection (Leiden algorithm) — 156 lines, 8 tests
+- Task 13: Community Summarizer (Gemini 3 Pro) — 168 lines, 11 tests
+- Task 14: Query Classifier (LOCAL / GLOBAL / HYBRID) — 154 lines, 38 tests
+- Task 15: Graph Reranker (5-signal weighted scoring) — 237 lines, 35 tests
+- Task 16: Local Search (multi-index vector + graph expansion) — 257 lines, 26 tests
+- Task 17: Global Search (community summaries) — 222 lines, 26 tests
+- Task 18: Hybrid Search (Reciprocal Rank Fusion) — 316 lines, 43 tests
+- Task 19: Wire retrieval into MemoryGraph API — 190 lines, 17 tests
+
+### Phase 3 Tasks (Next)
+
+- Task 20: MS-GraphRAG Pipeline A (LLM-first entity extraction → community → summary)
+- Task 21: Evaluation Benchmark + LLM Judge (automated quality assessment)
+- Task 22: Evaluation Reporter (A/B comparison between Pipeline A and Pipeline B)
+
+### Known Limitations
+
+- **Edge confidence approximation**: `LocalSearch._expand_graph()` assigns `min_confidence` as the `edge_confidence` for traversal neighbours because `GraphOperations.traverse()` does not return per-edge confidence. This makes the reranker's edge confidence signal a constant for graph-expanded nodes. A future improvement would expose actual path confidence from the traversal query.
+- **LLM classifier fallback**: The query classifier uses heuristics only. An LLM fallback for ambiguous queries is intentionally deferred until real-world query patterns reveal specific gaps in the heuristics.
+- **Single-level communities**: Community detection currently runs at a single level (default 0). Hierarchical multi-level detection is supported by the `level` parameter but not yet exercised by the summarizer or retrieval pipeline.
 
 Full 31-task implementation plan: `docs/plans/2026-03-07-graphrag-agentic-memory-implementation.md`
 
