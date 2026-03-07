@@ -82,6 +82,23 @@ class MemoryGraph:
     async def close(self) -> None:
         await self.graph_client.close()
 
+    async def graph_status(self) -> dict[str, Any]:
+        """Return node and edge count statistics for the knowledge graph."""
+        node_records = await self.graph_client.execute(
+            "MATCH (n) RETURN labels(n)[0] AS label, count(n) AS count",
+        )
+        edge_records = await self.graph_client.execute(
+            "MATCH ()-[r]->() RETURN type(r) AS type, count(r) AS count",
+        )
+        nodes = {r["label"]: r["count"] for r in node_records}
+        edges = {r["type"]: r["count"] for r in edge_records}
+        return {
+            "nodes": nodes,
+            "edges": edges,
+            "total_nodes": sum(nodes.values()),
+            "total_edges": sum(edges.values()),
+        }
+
     async def ingest_document(self, filepath: str) -> dict[str, int]:
         assert self._pipeline_b is not None, "Call connect() first"
         return await self._pipeline_b.ingest_document(Path(filepath))

@@ -21,8 +21,7 @@ def _make_mock_memory_graph():
     mg.remember = AsyncMock()
     mg.review_suggestions = AsyncMock()
     mg.feedback = AsyncMock()
-    mg.graph_client = MagicMock()
-    mg.graph_client.execute = AsyncMock()
+    mg.graph_status = AsyncMock()
     return mg
 
 
@@ -194,37 +193,30 @@ class TestMemoryRemember:
 
 class TestMemoryGraphStatus:
     async def test_status_returns_counts(self, mcp_server, mock_mg):
-        """memory_graph_status returns node and edge counts."""
-        mock_mg.graph_client.execute = AsyncMock(side_effect=[
-            # First call: node counts
-            [
-                {"label": "Entity", "count": 10},
-                {"label": "Memory", "count": 3},
-                {"label": "DocChunk", "count": 20},
-            ],
-            # Second call: edge counts
-            [
-                {"type": "RELATED_TO", "count": 15},
-                {"type": "MENTIONS", "count": 8},
-            ],
-        ])
+        """memory_graph_status delegates to MemoryGraph.graph_status()."""
+        mock_mg.graph_status.return_value = {
+            "nodes": {"Entity": 10, "Memory": 3, "DocChunk": 20},
+            "edges": {"RELATED_TO": 15, "MENTIONS": 8},
+            "total_nodes": 33,
+            "total_edges": 23,
+        }
 
         result = await mcp_server.memory_graph_status()
 
         assert result["nodes"]["Entity"] == 10
         assert result["nodes"]["Memory"] == 3
-        assert result["nodes"]["DocChunk"] == 20
-        assert result["edges"]["RELATED_TO"] == 15
-        assert result["edges"]["MENTIONS"] == 8
         assert result["total_nodes"] == 33
         assert result["total_edges"] == 23
+        mock_mg.graph_status.assert_awaited_once()
 
     async def test_status_empty_graph(self, mcp_server, mock_mg):
-        """memory_graph_status returns zeros for an empty graph."""
-        mock_mg.graph_client.execute = AsyncMock(side_effect=[
-            [],  # no nodes
-            [],  # no edges
-        ])
+        """memory_graph_status handles empty graph."""
+        mock_mg.graph_status.return_value = {
+            "nodes": {},
+            "edges": {},
+            "total_nodes": 0,
+            "total_edges": 0,
+        }
 
         result = await mcp_server.memory_graph_status()
 
@@ -235,9 +227,7 @@ class TestMemoryGraphStatus:
 
     async def test_status_error_returns_error_dict(self, mcp_server, mock_mg):
         """memory_graph_status returns an error dict on failure."""
-        mock_mg.graph_client.execute = AsyncMock(
-            side_effect=RuntimeError("db unreachable"),
-        )
+        mock_mg.graph_status.side_effect = RuntimeError("db unreachable")
 
         result = await mcp_server.memory_graph_status()
 

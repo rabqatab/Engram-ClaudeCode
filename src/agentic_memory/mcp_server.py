@@ -6,18 +6,27 @@ Start with:
 """
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
 
 from agentic_memory.api import MemoryGraph
 
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Module-level MemoryGraph instance (replaced in tests)
 # ---------------------------------------------------------------------------
-_mg = MemoryGraph()
+_mg: MemoryGraph | None = None
+
+
+def _get_mg() -> MemoryGraph:
+    global _mg
+    if _mg is None:
+        _mg = MemoryGraph()
+    return _mg
 
 
 # ---------------------------------------------------------------------------
@@ -25,11 +34,12 @@ _mg = MemoryGraph()
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def _lifespan(server: FastMCP):
-    await _mg.connect()
+    mg = _get_mg()
+    await mg.connect()
     try:
         yield {}
     finally:
-        await _mg.close()
+        await mg.close()
 
 
 mcp = FastMCP(
@@ -47,7 +57,7 @@ mcp = FastMCP(
 @mcp.tool()
 async def memory_query(
     query_text: str,
-    mode: str | None = None,
+    mode: Literal["LOCAL", "GLOBAL", "HYBRID"] | None = None,
 ) -> dict[str, Any]:
     """Query the knowledge graph.
 
@@ -60,13 +70,14 @@ async def memory_query(
         Dict with keys: results, community_summaries, mode.
     """
     try:
-        qr = await _mg.query(query_text, mode=mode)
+        qr = await _get_mg().query(query_text, mode=mode)
         return {
             "results": qr.results,
             "community_summaries": qr.community_summaries,
             "mode": qr.mode,
         }
     except Exception as exc:
+        logger.exception("memory_query failed")
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
@@ -81,8 +92,9 @@ async def memory_ingest(filepath: str) -> dict[str, Any]:
         Dict with ingestion statistics (doc_chunks_created, etc.).
     """
     try:
-        return await _mg.ingest_document(filepath)
+        return await _get_mg().ingest_document(filepath)
     except Exception as exc:
+        logger.exception("memory_ingest failed")
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
@@ -105,11 +117,12 @@ async def memory_remember(
         Dict with the node_id of the created/updated Memory node.
     """
     try:
-        node_id = await _mg.remember(
+        node_id = await _get_mg().remember(
             content=content, key=key, scope=scope, project=project,
         )
         return {"node_id": node_id}
     except Exception as exc:
+        logger.exception("memory_remember failed")
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
@@ -122,23 +135,9 @@ async def memory_graph_status() -> dict[str, Any]:
         total_nodes, total_edges.
     """
     try:
-        node_records = await _mg.graph_client.execute(
-            "MATCH (n) RETURN labels(n)[0] AS label, count(n) AS count",
-        )
-        edge_records = await _mg.graph_client.execute(
-            "MATCH ()-[r]->() RETURN type(r) AS type, count(r) AS count",
-        )
-
-        nodes = {r["label"]: r["count"] for r in node_records}
-        edges = {r["type"]: r["count"] for r in edge_records}
-
-        return {
-            "nodes": nodes,
-            "edges": edges,
-            "total_nodes": sum(nodes.values()),
-            "total_edges": sum(edges.values()),
-        }
+        return await _get_mg().graph_status()
     except Exception as exc:
+        logger.exception("memory_graph_status failed")
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
@@ -157,17 +156,18 @@ async def memory_review_suggestions(
         Dict with a "suggestions" list of suggestion dicts.
     """
     try:
-        suggestions = await _mg.review_suggestions(
+        suggestions = await _get_mg().review_suggestions(
             max_age_days=max_age_days, min_edges=min_edges,
         )
         return {"suggestions": suggestions}
     except Exception as exc:
+        logger.exception("memory_review_suggestions failed")
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 @mcp.tool()
 async def memory_feedback(
-    action: str,
+    action: Literal["edge_accepted", "edge_rejected"],
     source_id: str,
     target_id: str,
     reason: str | None = None,
@@ -184,7 +184,7 @@ async def memory_feedback(
         Dict with the feedback_node_id.
     """
     try:
-        fb_id = await _mg.feedback(
+        fb_id = await _get_mg().feedback(
             action=action,
             source_id=source_id,
             target_id=target_id,
@@ -192,6 +192,7 @@ async def memory_feedback(
         )
         return {"feedback_node_id": fb_id}
     except Exception as exc:
+        logger.exception("memory_feedback failed")
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
