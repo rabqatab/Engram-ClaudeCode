@@ -1,6 +1,6 @@
 # Agentic Memory — Project Documentation
 
-**Version:** 0.4.0 (Phase 4: Maintenance Agent)
+**Version:** 0.5.0 (Phase 5: Interface Expansion)
 **Python:** >=3.12
 **License:** Unlicensed (private project)
 
@@ -22,6 +22,7 @@
    - 6.6 [Public API (`src/agentic_memory/api.py`)](#66-public-api)
    - 6.7 [Evaluation Harness (`src/agentic_memory/evaluation/`)](#67-evaluation-harness)
    - 6.8 [Maintenance Subsystem (`src/agentic_memory/maintenance/`)](#68-maintenance-subsystem)
+   - 6.9 [MCP Server (`src/agentic_memory/mcp_server.py`)](#69-mcp-server)
 7. [Knowledge Graph Schema](#7-knowledge-graph-schema)
 8. [Testing](#8-testing)
 9. [Development Roadmap](#9-development-roadmap)
@@ -78,11 +79,20 @@ Phase 4 implements the **maintenance subsystem** — a self-healing agent that k
 - **Consolidation Engine**: Union-find clustering for duplicate entity merging via embedding similarity, orphan node pruning for nodes with zero edges past an age threshold, community rebuild signaling
 - **API Integration**: Three new methods on `MemoryGraph` — `run_maintenance()`, `review_suggestions()`, `feedback()`
 
-### Planned Capabilities (Phase 5)
+### What Phase 5 Delivers
 
-- MCP server for cross-client access
-- Conversation ingestion pipeline
+Phase 5 implements the **interface expansion** — MCP server and conversation ingestion that make the knowledge graph accessible across AI clients:
+
+- **MCP Server (FastMCP)**: 6 tools (`memory_query`, `memory_ingest`, `memory_remember`, `memory_graph_status`, `memory_review_suggestions`, `memory_feedback`) and 3 resources (`memory://graph/stats`, `memory://communities/{id}`, `memory://nodes/{id}`) exposing the full MemoryGraph API over MCP protocol
+- **Conversation Ingestion**: `ingest_conversation()` creates `Conversation` + `ConversationTurn` nodes with `PART_OF`, `NEXT`, `PRODUCED`, and `DISCUSSED` edges for provenance tracking
+- **Input Validation**: Turn dicts validated for required keys with index-aware error messages
+- **Integration Test**: End-to-end workflow test exercising all API methods in realistic sequence
+
+### Planned Capabilities
+
 - Web UI / Obsidian integration
+- Live Neo4j integration tests for MCP server
+- Conversation-based retrieval (vector search against ConversationTurn nodes)
 
 ---
 
@@ -98,7 +108,16 @@ Phase 4 implements the **maintenance subsystem** — a self-healing agent that k
 │   ├── query(query_text, mode) → QueryResult                     │
 │   ├── run_maintenance(project_root, flags) → dict               │
 │   ├── review_suggestions(max_age_days, min_edges) → list        │
-│   └── feedback(action, source_id, target_id) → str              │
+│   ├── feedback(action, source_id, target_id) → str              │
+│   ├── ingest_conversation(session_id, turns, ...) → dict        │
+│   └── graph_status() → dict                                     │
+│                                                                  │
+├──────────────────────────────────────────────────────────────────┤
+│                   MCP Server Layer [Phase 5]                      │
+│                                                                  │
+│   FastMCP("agentic-memory")                                      │
+│   ├── 6 Tools: query, ingest, remember, status, suggestions, fb  │
+│   └── 3 Resources: graph/stats, communities/{id}, nodes/{id}     │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                     Evaluation Layer [Phase 3]                    │
@@ -222,6 +241,7 @@ agentic-memory/
 │       ├── __init__.py                     # Package init, exports __version__
 │       ├── config.py                       # Settings class (pydantic-settings)
 │       ├── api.py                          # MemoryGraph public API + QueryResult
+│       ├── mcp_server.py                   # FastMCP server wrapping MemoryGraph [Phase 5]
 │       │
 │       ├── models/                         # Pydantic data models
 │       │   ├── __init__.py                 # Re-exports all models
@@ -271,7 +291,9 @@ agentic-memory/
 └── tests/
     ├── conftest.py                         # Shared fixtures (Neo4j connection, clean_db)
     ├── test_models.py                      # Node + edge model tests (13 tests)
-    ├── test_api.py                         # MemoryGraph API tests (31 tests)
+    ├── test_api.py                         # MemoryGraph API tests (45 tests)
+    ├── test_mcp_server.py                  # MCP server tool + resource tests (30 tests) [Phase 5]
+    ├── test_integration.py                 # End-to-end API workflow test (11 tests) [Phase 5]
     │
     ├── fixtures/
     │   └── sample_structured_doc.md        # Test fixture: linking-guide-compliant markdown
@@ -321,7 +343,7 @@ agentic-memory/
 
 | Subdirectory | Purpose | Files | Key Exports |
 |---|---|---|---|
-| `src/agentic_memory/` | Package root | 3 | `__version__`, `Settings`, `MemoryGraph`, `QueryResult` |
+| `src/agentic_memory/` | Package root | 4 | `__version__`, `Settings`, `MemoryGraph`, `QueryResult`, `mcp` (FastMCP server) |
 | `src/agentic_memory/models/` | Pydantic data models for all graph entities | 3 | `NodeBase`, `CodeSymbol`, `DocChunk`, `Entity`, `Memory`, `Community`, `Conversation`, `ConversationTurn`, `Feedback`, `EdgeType`, `GraphEdge` |
 | `src/agentic_memory/graph/` | Neo4j database abstraction layer | 4 | `GraphClient`, `setup_schema`, `GraphOperations` |
 | `src/agentic_memory/ingestion/` | Document parsing, LLM extraction, ingestion pipelines | 6 | `parse_structured_doc`, `parse_markdown_sections`, `EmbeddingService`, `PipelineB`, `PipelineA`, `LLMExtractor`, `ExtractedData` |
@@ -1538,6 +1560,38 @@ consolidate()
      └── No-op stub (returns True) — actual Leiden triggered externally
 ```
 
+### 6.9 MCP Server
+
+**File:** `src/agentic_memory/mcp_server.py` (~349 lines)
+
+Exposes the full `MemoryGraph` API over the Model Context Protocol using FastMCP. Start with `uv run python -m agentic_memory.mcp_server`.
+
+#### Architecture
+
+- **Lazy initialization**: Module-level `_get_mg()` pattern defers `MemoryGraph()` creation until first tool call
+- **Lifespan management**: `@asynccontextmanager` handles `connect()` on startup, `close()` on shutdown
+- **Type-safe parameters**: `Literal` types on `mode` and `action` parameters for schema validation
+- **Error isolation**: Every tool/resource wraps logic in try/except, returning `{"error": ...}` on failure
+
+#### Tools (6)
+
+| Tool | Parameters | Returns |
+|---|---|---|
+| `memory_query` | `query_text`, `mode` (LOCAL/GLOBAL/HYBRID, optional) | Results, community summaries, mode used |
+| `memory_ingest` | `filepath` | Ingestion statistics |
+| `memory_remember` | `content`, `key`, `scope`, `project` | `node_id` of created Memory |
+| `memory_graph_status` | (none) | Node/edge counts by label/type |
+| `memory_review_suggestions` | `max_age_days`, `min_edges` | Filtered suggestion list |
+| `memory_feedback` | `action` (accepted/rejected), `source_id`, `target_id`, `reason` | `feedback_node_id` |
+
+#### Resources (3)
+
+| URI Pattern | Description |
+|---|---|
+| `memory://graph/stats` | Graph statistics as JSON |
+| `memory://communities/{community_id}` | Community details + member list |
+| `memory://nodes/{node_id}` | Node properties + relationships (embeddings sanitized) |
+
 ---
 
 ## 7. Knowledge Graph Schema
@@ -1634,7 +1688,9 @@ Community membership edges (`BELONGS_TO`) carry metadata consistent with all oth
 | `tests/test_retrieval/test_local_search.py` | 26 | Unit (mocked) | No | No |
 | `tests/test_retrieval/test_global_search.py` | 26 | Unit (mocked) | No | No |
 | `tests/test_retrieval/test_hybrid_search.py` | 43 | Unit (mocked) | No | No |
-| `tests/test_api.py` | 31 | Integration | Yes | No (mocked) |
+| `tests/test_api.py` | 45 | Unit (mocked) | No | No |
+| `tests/test_mcp_server.py` | 30 | Unit (mocked) | No | No |
+| `tests/test_integration.py` | 11 | Unit (mocked) | No | No |
 | `tests/test_evaluation/test_benchmark.py` | 16 | Unit (mocked) | No | No |
 | `tests/test_evaluation/test_judge.py` | 39 | Unit (mocked) | No | No |
 | `tests/test_evaluation/test_reporter.py` | 43 | Unit (mocked) | No | No |
@@ -1642,7 +1698,7 @@ Community membership edges (`BELONGS_TO`) carry metadata consistent with all oth
 | `tests/test_maintenance/test_edge_suggester.py` | 25 | Unit (mocked) | No | No |
 | `tests/test_maintenance/test_feedback.py` | 23 | Unit (mocked) | No | No |
 | `tests/test_maintenance/test_consolidation.py` | 20 | Unit (mocked) | No | No |
-| **Total** | **513** | | | |
+| **Total** | **568** | | | |
 
 ### Running Tests
 
@@ -1664,6 +1720,9 @@ uv run pytest tests/test_evaluation/ tests/test_ingestion/test_pipeline_a.py -v
 
 # Phase 4 maintenance tests only
 uv run pytest tests/test_maintenance/ -v
+
+# Phase 5 interface + integration tests only
+uv run pytest tests/test_mcp_server.py tests/test_integration.py -v
 
 # Graph integration tests only
 uv run pytest tests/test_graph/ -v
@@ -1717,7 +1776,7 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 
 ## 9. Development Roadmap
 
-### Current Status: Phase 4 Complete
+### Current Status: Phase 5 Complete
 
 | Phase | Status | Description |
 |---|---|---|
@@ -1725,7 +1784,7 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 | **Phase 2: Full Retrieval** | Complete | LLM extraction, community detection, tri-mode retrieval |
 | **Phase 3: MS-GraphRAG + Evaluation** | Complete | Pipeline A, evaluation harness, A/B comparison |
 | **Phase 4: Maintenance Agent** | Complete | Staleness detection, edge suggestion, feedback learning, consolidation |
-| Phase 5: Interface Expansion | Planned | MCP server, conversation ingestion, web UI |
+| **Phase 5: Interface Expansion** | Complete | MCP server, conversation ingestion, integration test |
 
 ### Phase 2 Tasks (Completed)
 
@@ -1752,6 +1811,13 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 - Task 25: Feedback Recording + Rejection Filter — 116 lines, 23 tests
 - Task 26: Consolidation Engine — 283 lines, 20 tests
 - Task 27: Wire maintenance into MemoryGraph API — 341 lines total, 31 tests (14 new)
+
+### Phase 5 Tasks (Completed)
+
+- Task 28: MCP Server — Core Tools — 6 tools wrapping MemoryGraph API, 18 tests
+- Task 29: MCP Server — Resources — 3 resources (graph/stats, communities, nodes), 12 tests
+- Task 30: Conversation Ingestion — `ingest_conversation()` with 4 edge types, input validation, 15 tests
+- Task 31: Integration Test — End-to-end workflow test exercising all API methods, 11 tests
 
 ### Phase 3 Test Highlights
 
@@ -1780,6 +1846,15 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 | **Consolidation** | `TestMergeDuplicates` (8 tests) | Vector search, union-find clustering, primary selection, edge transfer, self-loop prevention |
 | **Consolidation** | `TestOrphanPruning` (4 tests) | Age threshold, zero-edge detection, count reporting |
 | **API Maintenance** | 14 tests | run_maintenance() flag routing, ValueError on missing project_root, suggestion serialization, feedback recording |
+
+### Phase 5 Test Highlights
+
+| Test Area | Key Tests | What's Verified |
+|---|---|---|
+| **MCP Tools** | 18 tests (3 per tool) | Happy path, parameter variations, error handling for all 6 tools |
+| **MCP Resources** | 12 tests | Graph stats aggregation, community member lookup, node relationships, embedding sanitization, 404 handling |
+| **Conversation Ingestion** | 15 tests | Node creation, PART_OF/NEXT/PRODUCED/DISCUSSED edges, embedding generation, input validation, edge cases |
+| **Integration Test** | 11 tests | Full sequential workflow: ingest → query (3 modes) → remember → conversation → status → feedback → suggestions → maintenance |
 
 ### Known Limitations
 
