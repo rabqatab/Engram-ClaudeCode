@@ -5,6 +5,7 @@ from agentic_memory.maintenance.consolidation import (
     ConsolidationReport,
 )
 from agentic_memory.maintenance.edge_suggester import EdgeSuggester, EdgeSuggestion
+from agentic_memory.maintenance.feedback import FeedbackRecorder, RejectionFilter
 from agentic_memory.maintenance.staleness import StalenessDetector, StalenessReport
 
 __all__ = [
@@ -12,6 +13,8 @@ __all__ = [
     "ConsolidationReport",
     "EdgeSuggester",
     "EdgeSuggestion",
+    "FeedbackRecorder",
+    "RejectionFilter",
     "StalenessDetector",
     "StalenessReport",
 ]
