@@ -1,5 +1,7 @@
 # tests/test_mcp_server.py
 """Tests for the MCP server wrapping the MemoryGraph API."""
+import json
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -22,6 +24,9 @@ def _make_mock_memory_graph():
     mg.review_suggestions = AsyncMock()
     mg.feedback = AsyncMock()
     mg.graph_status = AsyncMock()
+    # graph_client is a sync attribute with async execute method
+    mg.graph_client = MagicMock()
+    mg.graph_client.execute = AsyncMock()
     return mg
 
 
@@ -339,3 +344,255 @@ class TestMemoryFeedback:
 
         assert "error" in result
         assert "db error" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# resource_graph_stats tests
+# ---------------------------------------------------------------------------
+
+
+class TestResourceGraphStats:
+    async def test_returns_json_stats(self, mcp_server, mock_mg):
+        """resource_graph_stats returns JSON from graph_status()."""
+        mock_mg.graph_status.return_value = {
+            "nodes": {"Entity": 10, "Memory": 3},
+            "edges": {"RELATED_TO": 15},
+            "total_nodes": 13,
+            "total_edges": 15,
+        }
+
+        result = await mcp_server.resource_graph_stats()
+        data = json.loads(result)
+
+        assert data["nodes"]["Entity"] == 10
+        assert data["total_nodes"] == 13
+        assert data["total_edges"] == 15
+        mock_mg.graph_status.assert_awaited_once()
+
+    async def test_empty_graph_returns_zeros(self, mcp_server, mock_mg):
+        """resource_graph_stats handles an empty graph."""
+        mock_mg.graph_status.return_value = {
+            "nodes": {},
+            "edges": {},
+            "total_nodes": 0,
+            "total_edges": 0,
+        }
+
+        result = await mcp_server.resource_graph_stats()
+        data = json.loads(result)
+
+        assert data["total_nodes"] == 0
+        assert data["total_edges"] == 0
+
+    async def test_error_returns_json_error(self, mcp_server, mock_mg):
+        """resource_graph_stats returns JSON error on failure."""
+        mock_mg.graph_status.side_effect = RuntimeError("db down")
+
+        result = await mcp_server.resource_graph_stats()
+        data = json.loads(result)
+
+        assert "error" in data
+        assert "db down" in data["error"]
+
+
+# ---------------------------------------------------------------------------
+# resource_community_details tests
+# ---------------------------------------------------------------------------
+
+
+class TestResourceCommunityDetails:
+    async def test_returns_community_with_members(self, mcp_server, mock_mg):
+        """resource_community_details returns community + members JSON."""
+        gc = mock_mg.graph_client
+        gc.execute.side_effect = [
+            # First call: community node
+            [
+                {
+                    "id": "c1",
+                    "summary": "Auth subsystem",
+                    "member_count": 3,
+                    "generated_at": "2026-03-08T12:00:00",
+                },
+            ],
+            # Second call: members
+            [
+                {"node_id": "4:abc:0", "labels": ["Entity"], "name": "OAuth"},
+                {"node_id": "4:abc:1", "labels": ["Entity"], "name": "JWT"},
+            ],
+        ]
+
+        result = await mcp_server.resource_community_details("c1")
+        data = json.loads(result)
+
+        assert data["id"] == "c1"
+        assert data["summary"] == "Auth subsystem"
+        assert data["member_count"] == 3
+        assert data["generated_at"] == "2026-03-08T12:00:00"
+        assert len(data["members"]) == 2
+        assert data["members"][0]["name"] == "OAuth"
+        assert data["members"][1]["name"] == "JWT"
+
+    async def test_community_not_found(self, mcp_server, mock_mg):
+        """resource_community_details returns error when community missing."""
+        gc = mock_mg.graph_client
+        gc.execute.side_effect = [
+            [],  # No community found
+        ]
+
+        result = await mcp_server.resource_community_details("nonexistent")
+        data = json.loads(result)
+
+        assert "error" in data
+        assert "nonexistent" in data["error"]
+        assert "not found" in data["error"]
+
+    async def test_community_with_no_members(self, mcp_server, mock_mg):
+        """resource_community_details handles community with no members."""
+        gc = mock_mg.graph_client
+        gc.execute.side_effect = [
+            [
+                {
+                    "id": "c2",
+                    "summary": "Empty community",
+                    "member_count": 0,
+                    "generated_at": None,
+                },
+            ],
+            [],  # No members
+        ]
+
+        result = await mcp_server.resource_community_details("c2")
+        data = json.loads(result)
+
+        assert data["id"] == "c2"
+        assert data["members"] == []
+        assert data["generated_at"] is None
+
+    async def test_community_error_returns_json_error(self, mcp_server, mock_mg):
+        """resource_community_details returns JSON error on failure."""
+        gc = mock_mg.graph_client
+        gc.execute.side_effect = RuntimeError("connection lost")
+
+        result = await mcp_server.resource_community_details("c1")
+        data = json.loads(result)
+
+        assert "error" in data
+        assert "connection lost" in data["error"]
+
+
+# ---------------------------------------------------------------------------
+# resource_node_details tests
+# ---------------------------------------------------------------------------
+
+
+class TestResourceNodeDetails:
+    async def test_returns_node_with_relationships(self, mcp_server, mock_mg):
+        """resource_node_details returns node properties + relationships."""
+        gc = mock_mg.graph_client
+        gc.execute.side_effect = [
+            # First call: node properties
+            [
+                {
+                    "labels": ["Entity"],
+                    "properties": {"name": "FastAPI", "type": "framework"},
+                },
+            ],
+            # Second call: outgoing relationships
+            [
+                {
+                    "rel_type": "RELATED_TO",
+                    "target_id": "4:abc:2",
+                    "target_labels": ["Entity"],
+                    "rel_properties": {"weight": 0.8},
+                },
+            ],
+            # Third call: incoming relationships
+            [
+                {
+                    "rel_type": "MENTIONS",
+                    "source_id": "4:abc:3",
+                    "source_labels": ["DocChunk"],
+                    "rel_properties": {},
+                },
+            ],
+        ]
+
+        result = await mcp_server.resource_node_details("4:abc:1")
+        data = json.loads(result)
+
+        assert data["node_id"] == "4:abc:1"
+        assert data["labels"] == ["Entity"]
+        assert data["properties"]["name"] == "FastAPI"
+        assert len(data["outgoing_relationships"]) == 1
+        assert data["outgoing_relationships"][0]["rel_type"] == "RELATED_TO"
+        assert data["outgoing_relationships"][0]["target_id"] == "4:abc:2"
+        assert len(data["incoming_relationships"]) == 1
+        assert data["incoming_relationships"][0]["rel_type"] == "MENTIONS"
+
+    async def test_node_not_found(self, mcp_server, mock_mg):
+        """resource_node_details returns error when node missing."""
+        gc = mock_mg.graph_client
+        gc.execute.side_effect = [
+            [],  # No node found
+        ]
+
+        result = await mcp_server.resource_node_details("4:bad:999")
+        data = json.loads(result)
+
+        assert "error" in data
+        assert "not found" in data["error"]
+
+    async def test_embedding_sanitized(self, mcp_server, mock_mg):
+        """resource_node_details replaces embedding vectors with summary."""
+        gc = mock_mg.graph_client
+        gc.execute.side_effect = [
+            [
+                {
+                    "labels": ["Entity"],
+                    "properties": {
+                        "name": "OAuth",
+                        "embedding": [0.1] * 3072,
+                    },
+                },
+            ],
+            [],  # No outgoing
+            [],  # No incoming
+        ]
+
+        result = await mcp_server.resource_node_details("4:abc:5")
+        data = json.loads(result)
+
+        assert data["properties"]["embedding"] == "<vector dim=3072>"
+        assert data["properties"]["name"] == "OAuth"
+
+    async def test_node_no_relationships(self, mcp_server, mock_mg):
+        """resource_node_details handles isolated nodes."""
+        gc = mock_mg.graph_client
+        gc.execute.side_effect = [
+            [
+                {
+                    "labels": ["Memory"],
+                    "properties": {"key": "test", "content": "hello"},
+                },
+            ],
+            [],  # No outgoing
+            [],  # No incoming
+        ]
+
+        result = await mcp_server.resource_node_details("4:abc:6")
+        data = json.loads(result)
+
+        assert data["labels"] == ["Memory"]
+        assert data["outgoing_relationships"] == []
+        assert data["incoming_relationships"] == []
+
+    async def test_node_error_returns_json_error(self, mcp_server, mock_mg):
+        """resource_node_details returns JSON error on failure."""
+        gc = mock_mg.graph_client
+        gc.execute.side_effect = RuntimeError("query failed")
+
+        result = await mcp_server.resource_node_details("4:abc:7")
+        data = json.loads(result)
+
+        assert "error" in data
+        assert "query failed" in data["error"]

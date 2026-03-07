@@ -6,6 +6,7 @@ Start with:
 """
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -194,6 +195,150 @@ async def memory_feedback(
     except Exception as exc:
         logger.exception("memory_feedback failed")
         return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+# ---------------------------------------------------------------------------
+# Resources
+# ---------------------------------------------------------------------------
+
+
+@mcp.resource(
+    "memory://graph/stats",
+    name="graph_stats",
+    description="Graph statistics — node counts and edge counts by label/type.",
+    mime_type="application/json",
+)
+async def resource_graph_stats() -> str:
+    """Return graph statistics as JSON."""
+    try:
+        stats = await _get_mg().graph_status()
+        return json.dumps(stats)
+    except Exception as exc:
+        logger.exception("resource_graph_stats failed")
+        return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.resource(
+    "memory://communities/{community_id}",
+    name="community_details",
+    description="Community details by ID — summary, member count, and member nodes.",
+    mime_type="application/json",
+)
+async def resource_community_details(community_id: str) -> str:
+    """Return community details and its members as JSON."""
+    try:
+        gc = _get_mg().graph_client
+        # Fetch the community node
+        community_records = await gc.execute(
+            "MATCH (c:Community {id: $cid}) "
+            "RETURN c.id AS id, c.summary AS summary, "
+            "c.member_count AS member_count, c.generated_at AS generated_at",
+            {"cid": community_id},
+        )
+        if not community_records:
+            return json.dumps({"error": f"Community '{community_id}' not found"})
+
+        community = community_records[0]
+
+        # Fetch members connected via BELONGS_TO
+        member_records = await gc.execute(
+            "MATCH (m)-[:BELONGS_TO]->(c:Community {id: $cid}) "
+            "RETURN elementId(m) AS node_id, labels(m) AS labels, "
+            "m.name AS name",
+            {"cid": community_id},
+        )
+        members = [
+            {"node_id": r["node_id"], "labels": r["labels"], "name": r["name"]}
+            for r in member_records
+        ]
+
+        result = {
+            "id": community["id"],
+            "summary": community["summary"],
+            "member_count": community["member_count"],
+            "generated_at": str(community["generated_at"])
+            if community["generated_at"] is not None
+            else None,
+            "members": members,
+        }
+        return json.dumps(result)
+    except Exception as exc:
+        logger.exception("resource_community_details failed")
+        return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.resource(
+    "memory://nodes/{node_id}",
+    name="node_details",
+    description="Node details by element ID — labels, properties, and relationships.",
+    mime_type="application/json",
+)
+async def resource_node_details(node_id: str) -> str:
+    """Return node details and its relationships as JSON."""
+    try:
+        gc = _get_mg().graph_client
+        # Fetch node properties
+        node_records = await gc.execute(
+            "MATCH (n) WHERE elementId(n) = $nid "
+            "RETURN labels(n) AS labels, properties(n) AS properties",
+            {"nid": node_id},
+        )
+        if not node_records:
+            return json.dumps({"error": f"Node '{node_id}' not found"})
+
+        node = node_records[0]
+
+        # Fetch outgoing relationships
+        out_records = await gc.execute(
+            "MATCH (n)-[r]->(m) WHERE elementId(n) = $nid "
+            "RETURN type(r) AS rel_type, elementId(m) AS target_id, "
+            "labels(m) AS target_labels, properties(r) AS rel_properties",
+            {"nid": node_id},
+        )
+        # Fetch incoming relationships
+        in_records = await gc.execute(
+            "MATCH (m)-[r]->(n) WHERE elementId(n) = $nid "
+            "RETURN type(r) AS rel_type, elementId(m) AS source_id, "
+            "labels(m) AS source_labels, properties(r) AS rel_properties",
+            {"nid": node_id},
+        )
+
+        outgoing = [
+            {
+                "rel_type": r["rel_type"],
+                "target_id": r["target_id"],
+                "target_labels": r["target_labels"],
+                "rel_properties": r["rel_properties"],
+            }
+            for r in out_records
+        ]
+        incoming = [
+            {
+                "rel_type": r["rel_type"],
+                "source_id": r["source_id"],
+                "source_labels": r["source_labels"],
+                "rel_properties": r["rel_properties"],
+            }
+            for r in in_records
+        ]
+
+        # Sanitize properties — remove embedding vectors (large float lists)
+        props = dict(node["properties"])
+        for key in list(props.keys()):
+            if key == "embedding" and isinstance(props[key], list):
+                props[key] = f"<vector dim={len(props[key])}>"
+
+        result = {
+            "node_id": node_id,
+            "labels": node["labels"],
+            "properties": props,
+            "outgoing_relationships": outgoing,
+            "incoming_relationships": incoming,
+        }
+        return json.dumps(result, default=str)
+    except Exception as exc:
+        logger.exception("resource_node_details failed")
+        return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
 
 
 # ---------------------------------------------------------------------------
