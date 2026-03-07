@@ -15,7 +15,8 @@ from agentic_memory.maintenance.consolidation import ConsolidationEngine
 from agentic_memory.maintenance.edge_suggester import EdgeSuggester
 from agentic_memory.maintenance.feedback import FeedbackRecorder, RejectionFilter
 from agentic_memory.maintenance.staleness import StalenessDetector
-from agentic_memory.models.nodes import Memory
+from agentic_memory.models.nodes import Conversation, ConversationTurn, Memory
+from agentic_memory.models.edges import EdgeType, GraphEdge
 from agentic_memory.retrieval.classifier import QueryMode, classify_query
 from agentic_memory.retrieval.global_search import CommunityResult, GlobalSearch
 from agentic_memory.retrieval.hybrid_search import HybridSearch
@@ -120,6 +121,127 @@ class MemoryGraph:
             embedding=embedding,
         )
         return await self._ops.upsert_node("Memory", mem)
+
+    async def ingest_conversation(
+        self,
+        session_id: str,
+        turns: list[dict[str, str]],
+        project: str | None = None,
+        summary: str | None = None,
+        produced_ids: dict[str, list[str]] | None = None,
+        discussed_ids: dict[str, list[str]] | None = None,
+    ) -> dict[str, int]:
+        """Ingest a conversation into the knowledge graph.
+
+        Creates a :class:`Conversation` node, :class:`ConversationTurn` nodes
+        for each turn, and the structural edges between them (``PART_OF``,
+        ``NEXT``).  Optionally links turns to knowledge nodes they produced
+        (``PRODUCED``) or discussed (``DISCUSSED``).
+
+        Parameters
+        ----------
+        session_id:
+            Unique identifier for the conversation session.
+        turns:
+            List of dicts, each with ``role`` and ``content_summary`` keys.
+            Turn IDs are auto-generated as ``{session_id}_turn_{index}``.
+        project:
+            Optional project name associated with this conversation.
+        summary:
+            Optional high-level summary of the conversation.
+        produced_ids:
+            Mapping of ``turn_id`` to lists of node element IDs for
+            ``PRODUCED`` edges.
+        discussed_ids:
+            Mapping of ``turn_id`` to lists of node element IDs for
+            ``DISCUSSED`` edges.
+
+        Returns
+        -------
+        dict
+            Counts: ``conversation_created``, ``turns_created``,
+            ``edges_created``.
+        """
+        assert self._ops is not None and self._embeddings is not None, \
+            "Call connect() first"
+
+        produced_ids = produced_ids or {}
+        discussed_ids = discussed_ids or {}
+        edge_count = 0
+
+        # 1. Create Conversation node
+        conv_embedding = self._embeddings.embed(summary) if summary else None
+        conversation = Conversation(
+            session_id=session_id,
+            project=project,
+            summary=summary,
+            embedding=conv_embedding,
+        )
+        conv_element_id = await self._ops.upsert_node("Conversation", conversation)
+
+        # 2. Create ConversationTurn nodes
+        turn_element_ids: list[str] = []
+        for idx, turn_data in enumerate(turns):
+            turn_id = f"{session_id}_turn_{idx}"
+            embedding = self._embeddings.embed(turn_data["content_summary"])
+            turn = ConversationTurn(
+                turn_id=turn_id,
+                session_id=session_id,
+                role=turn_data["role"],
+                content_summary=turn_data["content_summary"],
+                embedding=embedding,
+            )
+            turn_eid = await self._ops.upsert_node("ConversationTurn", turn)
+            turn_element_ids.append(turn_eid)
+
+            # 3. PART_OF edge: turn -> conversation
+            part_of_edge = GraphEdge(
+                source_id=turn_eid,
+                target_id=conv_element_id,
+                edge_type=EdgeType.PART_OF,
+                source="conversation_ingestion",
+            )
+            await self._ops.create_edge(part_of_edge)
+            edge_count += 1
+
+            # 5. PRODUCED edges: turn -> knowledge nodes
+            for target_id in produced_ids.get(turn_id, []):
+                produced_edge = GraphEdge(
+                    source_id=turn_eid,
+                    target_id=target_id,
+                    edge_type=EdgeType.PRODUCED,
+                    source="conversation_ingestion",
+                )
+                await self._ops.create_edge(produced_edge)
+                edge_count += 1
+
+            # 6. DISCUSSED edges: turn -> entity / code symbol nodes
+            for target_id in discussed_ids.get(turn_id, []):
+                discussed_edge = GraphEdge(
+                    source_id=turn_eid,
+                    target_id=target_id,
+                    edge_type=EdgeType.DISCUSSED,
+                    source="conversation_ingestion",
+                )
+                await self._ops.create_edge(discussed_edge)
+                edge_count += 1
+
+        # 4. NEXT edges: sequential turns
+        for i in range(len(turn_element_ids) - 1):
+            next_edge = GraphEdge(
+                source_id=turn_element_ids[i],
+                target_id=turn_element_ids[i + 1],
+                edge_type=EdgeType.NEXT,
+                source="conversation_ingestion",
+            )
+            await self._ops.create_edge(next_edge)
+            edge_count += 1
+
+        return {
+            "conversation_created": 1,
+            "turns_created": len(turns),
+            "edges_created": edge_count,
+        }
 
     async def query(self, query_text: str, mode: str | None = None) -> QueryResult:
         """Query the knowledge graph using tri-mode retrieval.

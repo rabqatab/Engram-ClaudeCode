@@ -686,3 +686,283 @@ class TestMaintenanceMethods:
         mg = MemoryGraph()
         with pytest.raises(AssertionError, match="Call connect\\(\\) first"):
             await mg.feedback("edge_accepted", "s1", "t1")
+
+
+# ---------------------------------------------------------------------------
+# Conversation ingestion tests (unit tests with mocked components)
+# ---------------------------------------------------------------------------
+
+
+class TestConversationIngestion:
+    """Tests for MemoryGraph.ingest_conversation()."""
+
+    @pytest.fixture
+    def memory_graph(self):
+        """Create a MemoryGraph with mocked _ops and _embeddings."""
+        with patch("agentic_memory.api.EmbeddingService"):
+            mg = MemoryGraph()
+            mg._ops = AsyncMock()
+            def _mock_upsert(label, model):
+                if label == "ConversationTurn":
+                    return f"eid_{label}_{model.turn_id}"
+                return f"eid_{label}_{getattr(model, 'session_id', 'x')}"
+            mg._ops.upsert_node = AsyncMock(side_effect=_mock_upsert)
+            mg._ops.create_edge = AsyncMock()
+            mg._embeddings = MagicMock()
+            mg._embeddings.embed = MagicMock(return_value=[0.1] * 3072)
+            return mg
+
+    # -----------------------------------------------------------------------
+    # Basic ingestion
+    # -----------------------------------------------------------------------
+
+    async def test_ingest_conversation_basic(self, memory_graph):
+        """Basic ingestion creates conversation node and turn nodes."""
+        turns = [
+            {"role": "user", "content_summary": "How do I use the API?"},
+            {"role": "assistant", "content_summary": "Here is how to use the API."},
+        ]
+        result = await memory_graph.ingest_conversation(
+            session_id="sess-001",
+            turns=turns,
+            project="my-project",
+            summary="User asked about API usage",
+        )
+
+        assert result["conversation_created"] == 1
+        assert result["turns_created"] == 2
+        # PART_OF (2) + NEXT (1) = 3 edges
+        assert result["edges_created"] == 3
+
+    async def test_ingest_conversation_creates_conversation_node(self, memory_graph):
+        """Verifies upsert_node is called with Conversation label and model."""
+        from agentic_memory.models.nodes import Conversation
+
+        turns = [{"role": "user", "content_summary": "Hello"}]
+        await memory_graph.ingest_conversation(
+            session_id="sess-002",
+            turns=turns,
+            project="proj",
+            summary="Greeting",
+        )
+
+        # First upsert_node call should be for the Conversation
+        call_args = memory_graph._ops.upsert_node.call_args_list[0]
+        assert call_args[0][0] == "Conversation"
+        conv_model = call_args[0][1]
+        assert isinstance(conv_model, Conversation)
+        assert conv_model.session_id == "sess-002"
+        assert conv_model.project == "proj"
+        assert conv_model.summary == "Greeting"
+        assert conv_model.embedding == [0.1] * 3072
+
+    async def test_ingest_conversation_creates_turn_nodes(self, memory_graph):
+        """Verifies upsert_node is called for each ConversationTurn."""
+        from agentic_memory.models.nodes import ConversationTurn
+
+        turns = [
+            {"role": "user", "content_summary": "Q1"},
+            {"role": "assistant", "content_summary": "A1"},
+        ]
+        await memory_graph.ingest_conversation(
+            session_id="sess-003",
+            turns=turns,
+        )
+
+        # upsert_node calls: 1 Conversation + 2 ConversationTurn = 3
+        assert memory_graph._ops.upsert_node.call_count == 3
+
+        # Check turn nodes
+        turn_calls = [
+            c for c in memory_graph._ops.upsert_node.call_args_list
+            if c[0][0] == "ConversationTurn"
+        ]
+        assert len(turn_calls) == 2
+
+        turn0 = turn_calls[0][0][1]
+        assert isinstance(turn0, ConversationTurn)
+        assert turn0.turn_id == "sess-003_turn_0"
+        assert turn0.session_id == "sess-003"
+        assert turn0.role == "user"
+        assert turn0.content_summary == "Q1"
+        assert turn0.embedding == [0.1] * 3072
+
+        turn1 = turn_calls[1][0][1]
+        assert turn1.turn_id == "sess-003_turn_1"
+        assert turn1.role == "assistant"
+        assert turn1.content_summary == "A1"
+
+    # -----------------------------------------------------------------------
+    # Edge creation
+    # -----------------------------------------------------------------------
+
+    async def test_ingest_conversation_part_of_edges(self, memory_graph):
+        """Each turn gets a PART_OF edge to the conversation."""
+        from agentic_memory.models.edges import EdgeType
+
+        turns = [
+            {"role": "user", "content_summary": "Q"},
+            {"role": "assistant", "content_summary": "A"},
+        ]
+        await memory_graph.ingest_conversation(session_id="s1", turns=turns)
+
+        part_of_calls = [
+            c for c in memory_graph._ops.create_edge.call_args_list
+            if c[0][0].edge_type == EdgeType.PART_OF
+        ]
+        assert len(part_of_calls) == 2
+
+    async def test_ingest_conversation_next_edges(self, memory_graph):
+        """Sequential NEXT edges connect turns in order."""
+        from agentic_memory.models.edges import EdgeType
+
+        turns = [
+            {"role": "user", "content_summary": "Q1"},
+            {"role": "assistant", "content_summary": "A1"},
+            {"role": "user", "content_summary": "Q2"},
+        ]
+        await memory_graph.ingest_conversation(session_id="s2", turns=turns)
+
+        next_calls = [
+            c for c in memory_graph._ops.create_edge.call_args_list
+            if c[0][0].edge_type == EdgeType.NEXT
+        ]
+        # 3 turns => 2 NEXT edges
+        assert len(next_calls) == 2
+
+    async def test_ingest_conversation_single_turn_no_next_edge(self, memory_graph):
+        """A single turn produces no NEXT edge."""
+        from agentic_memory.models.edges import EdgeType
+
+        turns = [{"role": "user", "content_summary": "Only turn"}]
+        result = await memory_graph.ingest_conversation(session_id="s3", turns=turns)
+
+        next_calls = [
+            c for c in memory_graph._ops.create_edge.call_args_list
+            if c[0][0].edge_type == EdgeType.NEXT
+        ]
+        assert len(next_calls) == 0
+        # 1 PART_OF, 0 NEXT
+        assert result["edges_created"] == 1
+
+    # -----------------------------------------------------------------------
+    # PRODUCED and DISCUSSED edges
+    # -----------------------------------------------------------------------
+
+    async def test_ingest_conversation_produced_edges(self, memory_graph):
+        """produced_ids creates PRODUCED edges from turns to knowledge nodes."""
+        from agentic_memory.models.edges import EdgeType
+
+        turns = [
+            {"role": "user", "content_summary": "Q1"},
+            {"role": "assistant", "content_summary": "A1"},
+        ]
+        produced_ids = {
+            "sess-p_turn_1": ["mem-node-1", "mem-node-2"],
+        }
+        result = await memory_graph.ingest_conversation(
+            session_id="sess-p",
+            turns=turns,
+            produced_ids=produced_ids,
+        )
+
+        produced_calls = [
+            c for c in memory_graph._ops.create_edge.call_args_list
+            if c[0][0].edge_type == EdgeType.PRODUCED
+        ]
+        assert len(produced_calls) == 2
+        # 2 PART_OF + 1 NEXT + 2 PRODUCED = 5
+        assert result["edges_created"] == 5
+
+    async def test_ingest_conversation_discussed_edges(self, memory_graph):
+        """discussed_ids creates DISCUSSED edges from turns to entity nodes."""
+        from agentic_memory.models.edges import EdgeType
+
+        turns = [
+            {"role": "user", "content_summary": "Tell me about Neo4j"},
+        ]
+        discussed_ids = {
+            "sess-d_turn_0": ["entity-neo4j"],
+        }
+        result = await memory_graph.ingest_conversation(
+            session_id="sess-d",
+            turns=turns,
+            discussed_ids=discussed_ids,
+        )
+
+        discussed_calls = [
+            c for c in memory_graph._ops.create_edge.call_args_list
+            if c[0][0].edge_type == EdgeType.DISCUSSED
+        ]
+        assert len(discussed_calls) == 1
+        # 1 PART_OF + 0 NEXT + 1 DISCUSSED = 2
+        assert result["edges_created"] == 2
+
+    # -----------------------------------------------------------------------
+    # Embedding generation
+    # -----------------------------------------------------------------------
+
+    async def test_ingest_conversation_embeds_summary(self, memory_graph):
+        """Summary embedding is generated for the Conversation node."""
+        turns = [{"role": "user", "content_summary": "Test"}]
+        await memory_graph.ingest_conversation(
+            session_id="s-emb",
+            turns=turns,
+            summary="A test conversation",
+        )
+
+        # embed() should be called: 1 for summary + 1 for the turn
+        assert memory_graph._embeddings.embed.call_count == 2
+        memory_graph._embeddings.embed.assert_any_call("A test conversation")
+        memory_graph._embeddings.embed.assert_any_call("Test")
+
+    async def test_ingest_conversation_no_summary_no_conv_embedding(self, memory_graph):
+        """Without a summary, conversation node has no embedding."""
+        from agentic_memory.models.nodes import Conversation
+
+        turns = [{"role": "user", "content_summary": "Test"}]
+        await memory_graph.ingest_conversation(
+            session_id="s-noemb",
+            turns=turns,
+        )
+
+        # embed() called only for the 1 turn (not for conversation summary)
+        assert memory_graph._embeddings.embed.call_count == 1
+
+        conv_call = memory_graph._ops.upsert_node.call_args_list[0]
+        conv_model = conv_call[0][1]
+        assert isinstance(conv_model, Conversation)
+        assert conv_model.embedding is None
+
+    # -----------------------------------------------------------------------
+    # Edge cases
+    # -----------------------------------------------------------------------
+
+    async def test_ingest_conversation_empty_turns(self, memory_graph):
+        """Empty turns list creates only the conversation node."""
+        result = await memory_graph.ingest_conversation(
+            session_id="s-empty",
+            turns=[],
+        )
+
+        assert result["conversation_created"] == 1
+        assert result["turns_created"] == 0
+        assert result["edges_created"] == 0
+
+    async def test_ingest_conversation_before_connect(self):
+        """ingest_conversation() before connect() raises AssertionError."""
+        mg = MemoryGraph()
+        with pytest.raises(AssertionError, match="Call connect\\(\\) first"):
+            await mg.ingest_conversation(session_id="s1", turns=[])
+
+    async def test_ingest_conversation_return_type(self, memory_graph):
+        """Return value is a dict with expected keys."""
+        turns = [{"role": "user", "content_summary": "Hello"}]
+        result = await memory_graph.ingest_conversation(
+            session_id="s-ret",
+            turns=turns,
+        )
+        assert isinstance(result, dict)
+        assert "conversation_created" in result
+        assert "turns_created" in result
+        assert "edges_created" in result
