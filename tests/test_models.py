@@ -109,3 +109,40 @@ class TestFeedback:
             reason="Unrelated concepts",
         )
         assert fb.action == "edge_rejected"
+
+
+# --- Edge model tests ---
+
+from agentic_memory.models.edges import GraphEdge, EdgeType
+
+
+class TestGraphEdge:
+    def test_create_explicit_edge(self):
+        edge = GraphEdge(
+            source_id="chunk-1",
+            target_id="chunk-2",
+            edge_type=EdgeType.REFERENCES,
+            confidence=1.0,
+            source="pipeline_b",
+        )
+        assert edge.confidence == 1.0
+
+    def test_create_extracted_edge(self):
+        edge = GraphEdge(
+            source_id="entity-1",
+            target_id="entity-2",
+            edge_type=EdgeType.RELATED_TO,
+            confidence=0.7,
+            source="pipeline_a",
+            relation="uses",
+        )
+        assert edge.relation == "uses"
+
+    def test_edge_confidence_bounds(self):
+        with pytest.raises(ValueError):
+            GraphEdge(
+                source_id="a",
+                target_id="b",
+                edge_type=EdgeType.REFERENCES,
+                confidence=1.5,
+            )

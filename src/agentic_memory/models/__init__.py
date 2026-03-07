@@ -11,8 +11,10 @@ from agentic_memory.models.nodes import (
     ConversationTurn,
     Feedback,
 )
+from agentic_memory.models.edges import EdgeType, GraphEdge
 
 __all__ = [
+    # Nodes
     "NodeBase",
     "CodeSymbol",
     "DocChunk",
@@ -22,4 +24,7 @@ __all__ = [
     "Conversation",
     "ConversationTurn",
     "Feedback",
+    # Edges
+    "EdgeType",
+    "GraphEdge",
 ]
