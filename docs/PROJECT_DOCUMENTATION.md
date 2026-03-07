@@ -1,6 +1,6 @@
 # Agentic Memory — Project Documentation
 
-**Version:** 0.2.0 (Phase 2: Full Retrieval)
+**Version:** 0.3.0 (Phase 3: MS-GraphRAG + Evaluation)
 **Python:** >=3.12
 **License:** Unlicensed (private project)
 
@@ -20,6 +20,7 @@
    - 6.4 [Community Detection & Summarization (`src/agentic_memory/community/`)](#64-community-detection--summarization)
    - 6.5 [Retrieval Pipeline (`src/agentic_memory/retrieval/`)](#65-retrieval-pipeline)
    - 6.6 [Public API (`src/agentic_memory/api.py`)](#66-public-api)
+   - 6.7 [Evaluation Harness (`src/agentic_memory/evaluation/`)](#67-evaluation-harness)
 7. [Knowledge Graph Schema](#7-knowledge-graph-schema)
 8. [Testing](#8-testing)
 9. [Development Roadmap](#9-development-roadmap)
@@ -57,9 +58,17 @@ Phase 2 implements the **read path** — tri-mode retrieval that combines vector
 - **Hybrid Search**: Parallel local + global execution with Reciprocal Rank Fusion (RRF) merging and token-budget-aware context assembly
 - **Fully wired API**: `MemoryGraph.query()` now routes through the classifier to the appropriate search mode and returns structured `QueryResult` objects
 
-### Planned Capabilities (Phases 3-5)
+### What Phase 3 Delivers
 
-- MS-GraphRAG parallel pipeline for A/B evaluation
+Phase 3 implements the **MS-GraphRAG pipeline and evaluation harness** — enabling A/B comparison between the two ingestion approaches:
+
+- **Pipeline A (LLM-Only)**: MS-GraphRAG-style ingestion that processes all text through LLM extraction — chunk text → LLM entity/relationship extraction → entity resolution → Neo4j upsert → embed → community detection → summarization
+- **Evaluation Benchmark Runner**: Executes 5 predefined queries (specific, broad, hybrid, memory, provenance) against both pipelines with latency measurement
+- **LLM Judge**: Gemini 3 Pro rates retrieval relevance on a 1-5 scale with structured reasoning
+- **Evaluation Reporter**: Generates markdown comparison reports with per-query tables, aggregate statistics, score distributions, Wilcoxon signed-rank test for statistical significance, and data-driven recommendations
+
+### Planned Capabilities (Phases 4-5)
+
 - Self-healing maintenance agent with feedback learning
 - MCP server for cross-client access
 - Web UI / Obsidian integration
@@ -76,6 +85,13 @@ Phase 2 implements the **read path** — tri-mode retrieval that combines vector
 │   ├── ingest_document(filepath)                                  │
 │   ├── remember(content, key, scope)                              │
 │   └── query(query_text, mode) → QueryResult                     │
+│                                                                  │
+├──────────────────────────────────────────────────────────────────┤
+│                     Evaluation Layer [Phase 3]                    │
+│                                                                  │
+│   BenchmarkRunner ─── 5 predefined queries, latency measurement  │
+│   LLMJudge ────────── Gemini 3 Pro relevance scoring (1-5)       │
+│   Reporter ────────── markdown comparison with Wilcoxon test     │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                     Retrieval Pipeline Layer                      │
@@ -103,6 +119,12 @@ Phase 2 implements the **read path** — tri-mode retrieval that combines vector
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                   Ingestion Pipeline Layer                        │
+│                                                                  │
+│   PipelineA (LLM-Only) [Phase 3]                                 │
+│   ├── chunk_text() ────── fixed-size chunking with overlap       │
+│   ├── LLMExtractor ────── Gemini entity/relationship extraction  │
+│   ├── resolve_entities()─ case-insensitive name dedup            │
+│   └── EmbeddingService ── Gemini vector generation               │
 │                                                                  │
 │   PipelineB (Structure-First)                                    │
 │   ├── StructuredParser ─── deterministic markdown parsing        │
@@ -138,6 +160,7 @@ Phase 2 implements the **read path** — tri-mode retrieval that combines vector
    │  Graph DB   │                    │  Embeddings  │
    └─────────────┘                    │  Extraction  │
                                       │  Summarizer  │
+                                      │  Judge       │
                                       └──────────────┘
 ```
 
@@ -193,6 +216,7 @@ agentic-memory/
 │       │   ├── structured_parser.py        # Markdown → nodes + edges (deterministic)
 │       │   ├── embeddings.py               # Gemini embedding generation
 │       │   ├── pipeline_b.py               # Structure-First pipeline orchestrator
+│       │   ├── pipeline_a.py               # LLM-Only (MS-GraphRAG) pipeline [Phase 3]
 │       │   └── llm_extractor.py            # Gemini 3.1 Flash Lite entity extraction [Phase 2]
 │       │
 │       ├── community/                      # Community detection & summarization [Phase 2]
@@ -200,13 +224,19 @@ agentic-memory/
 │       │   ├── detection.py                # Leiden algorithm via igraph + leidenalg
 │       │   └── summarizer.py               # Gemini 3 Pro community summarization
 │       │
-│       └── retrieval/                      # Tri-mode retrieval engine [Phase 2]
-│           ├── __init__.py                 # Package docstring
-│           ├── classifier.py               # Query routing: LOCAL / GLOBAL / HYBRID
-│           ├── reranker.py                 # 5-signal weighted graph-aware reranker
-│           ├── local_search.py             # Vector search + graph expansion + reranking
-│           ├── global_search.py            # Community summary search + member lookup
-│           └── hybrid_search.py            # Parallel local+global with RRF fusion
+│       ├── retrieval/                      # Tri-mode retrieval engine [Phase 2]
+│       │   ├── __init__.py                 # Package docstring
+│       │   ├── classifier.py               # Query routing: LOCAL / GLOBAL / HYBRID
+│       │   ├── reranker.py                 # 5-signal weighted graph-aware reranker
+│       │   ├── local_search.py             # Vector search + graph expansion + reranking
+│       │   ├── global_search.py            # Community summary search + member lookup
+│       │   └── hybrid_search.py            # Parallel local+global with RRF fusion
+│       │
+│       └── evaluation/                     # A/B evaluation harness [Phase 3]
+│           ├── __init__.py                 # Package exports
+│           ├── benchmark.py                # Benchmark runner with predefined queries
+│           ├── judge.py                    # LLM-as-judge (Gemini 3 Pro) relevance scoring
+│           └── reporter.py                 # Markdown comparison report generator
 │
 └── tests/
     ├── conftest.py                         # Shared fixtures (Neo4j connection, clean_db)
@@ -227,6 +257,7 @@ agentic-memory/
     │   ├── test_structured_parser.py       # Parser tests (7 tests)
     │   ├── test_embeddings.py              # Embedding service tests (2 tests)
     │   ├── test_pipeline_b.py              # Pipeline B integration tests (2 tests)
+    │   ├── test_pipeline_a.py              # Pipeline A unit tests (40 tests) [Phase 3]
     │   └── test_llm_extractor.py           # LLM extractor tests (38 tests) [Phase 2]
     │
     ├── test_community/                     # Community layer tests [Phase 2]
@@ -234,13 +265,19 @@ agentic-memory/
     │   ├── test_detection.py               # Leiden detection tests (8 tests)
     │   └── test_summarizer.py              # Summarizer tests (11 tests)
     │
-    └── test_retrieval/                     # Retrieval pipeline tests [Phase 2]
+    ├── test_retrieval/                     # Retrieval pipeline tests [Phase 2]
+    │   ├── __init__.py
+    │   ├── test_classifier.py              # Query classifier tests (38 tests)
+    │   ├── test_reranker.py                # Reranker tests (35 tests)
+    │   ├── test_local_search.py            # Local search pipeline tests (26 tests)
+    │   ├── test_global_search.py           # Global search pipeline tests (26 tests)
+    │   └── test_hybrid_search.py           # Hybrid search + RRF tests (43 tests)
+    │
+    └── test_evaluation/                    # Evaluation harness tests [Phase 3]
         ├── __init__.py
-        ├── test_classifier.py              # Query classifier tests (38 tests)
-        ├── test_reranker.py                # Reranker tests (35 tests)
-        ├── test_local_search.py            # Local search pipeline tests (26 tests)
-        ├── test_global_search.py           # Global search pipeline tests (26 tests)
-        └── test_hybrid_search.py           # Hybrid search + RRF tests (43 tests)
+        ├── test_benchmark.py               # Benchmark runner tests (16 tests)
+        ├── test_judge.py                   # LLM judge tests (39 tests)
+        └── test_reporter.py               # Reporter tests (43 tests)
 ```
 
 ### Subdirectory Summary
@@ -250,15 +287,17 @@ agentic-memory/
 | `src/agentic_memory/` | Package root | 3 | `__version__`, `Settings`, `MemoryGraph`, `QueryResult` |
 | `src/agentic_memory/models/` | Pydantic data models for all graph entities | 3 | `NodeBase`, `CodeSymbol`, `DocChunk`, `Entity`, `Memory`, `Community`, `Conversation`, `ConversationTurn`, `Feedback`, `EdgeType`, `GraphEdge` |
 | `src/agentic_memory/graph/` | Neo4j database abstraction layer | 4 | `GraphClient`, `setup_schema`, `GraphOperations` |
-| `src/agentic_memory/ingestion/` | Document parsing, LLM extraction, ingestion pipelines | 5 | `parse_structured_doc`, `parse_markdown_sections`, `EmbeddingService`, `PipelineB`, `LLMExtractor`, `ExtractedData` |
+| `src/agentic_memory/ingestion/` | Document parsing, LLM extraction, ingestion pipelines | 6 | `parse_structured_doc`, `parse_markdown_sections`, `EmbeddingService`, `PipelineB`, `PipelineA`, `LLMExtractor`, `ExtractedData` |
 | `src/agentic_memory/community/` | Leiden community detection and LLM summarization | 3 | `CommunityDetector`, `CommunitySummarizer` |
 | `src/agentic_memory/retrieval/` | Tri-mode retrieval engine (local, global, hybrid) | 6 | `QueryMode`, `classify_query`, `ScoredCandidate`, `rerank`, `LocalSearch`, `GlobalSearch`, `CommunityResult`, `HybridSearch`, `HybridResult` |
 | `tests/` | Test root with shared fixtures | 3 | Pytest fixtures: `neo4j_uri`, `neo4j_credentials`, `neo4j_driver`, `clean_db` |
 | `tests/fixtures/` | Static test data | 1 | `sample_structured_doc.md` |
 | `tests/test_graph/` | Graph layer integration tests | 4 | 10 tests requiring live Neo4j |
-| `tests/test_ingestion/` | Ingestion pipeline tests | 5 | 49 tests (45 unit, 2 mocked, 2 integration) |
+| `src/agentic_memory/evaluation/` | A/B evaluation harness | 4 | `BenchmarkRunner`, `BenchmarkResult`, `BENCHMARK_QUERIES`, `LLMJudge`, `JudgeResult`, `JUDGE_PROMPT`, `Reporter`, `EvalResult`, `ComparisonReport` |
+| `tests/test_ingestion/` | Ingestion pipeline tests | 6 | 89 tests (85 unit, 2 mocked, 2 integration) |
 | `tests/test_community/` | Community detection and summarizer tests | 3 | 19 tests (8 integration, 11 mocked) |
 | `tests/test_retrieval/` | Retrieval pipeline tests | 6 | 168 tests (all unit with mocked dependencies) |
+| `tests/test_evaluation/` | Evaluation harness tests | 4 | 98 tests (all unit with mocked dependencies) |
 | `docs/plans/` | Design documents and implementation plans | 2 | Approved design, 31-task plan |
 
 ---
@@ -594,7 +633,7 @@ LABEL_KEYS = {
 
 **Directory:** `src/agentic_memory/ingestion/`
 
-This subdirectory handles converting external content (documents, text) into graph nodes and edges. Implements Pipeline B (Structure-First) for structured documents and the LLM Extractor for unstructured text. Pipeline A (MS-GraphRAG) is planned for Phase 3.
+This subdirectory handles converting external content (documents, text) into graph nodes and edges. Implements two parallel pipelines: Pipeline B (Structure-First) for structured documents and Pipeline A (LLM-Only, MS-GraphRAG) for unstructured text. The LLM Extractor is shared between both pipelines.
 
 #### `structured_parser.py` — Deterministic Markdown Parser (249 lines)
 
@@ -758,6 +797,69 @@ The prompt instructs Gemini to extract entities (people, technologies, concepts,
 | `mentions` | `MENTIONS` |
 
 All extracted entities carry `source="llm_extractor"` and all edges carry `source="llm_extractor"` to distinguish them from Pipeline B's explicit extractions.
+
+#### `pipeline_a.py` — LLM-Only (MS-GraphRAG) Pipeline (260 lines) [Phase 3]
+
+Processes all content through LLM extraction, following the MS-GraphRAG approach. This contrasts with Pipeline B which uses a deterministic parser for structured documents.
+
+```python
+def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 200) -> list[str]
+def resolve_entities(entities: list[Entity]) -> list[Entity]
+
+class PipelineA:
+    def __init__(self, ops, extractor, embedding_service=None,
+                 community_detector=None, community_summarizer=None,
+                 chunk_size=1000, chunk_overlap=200)
+    async def ingest_text(self, text: str) -> dict[str, int]
+    async def ingest_file(self, filepath: str | Path) -> dict[str, int]
+```
+
+**7-Step Pipeline:**
+
+```
+Input Text
+     │
+     ├── 1. Chunk Text ─── fixed-size chunking (default 1000 chars, 200 overlap)
+     │       Raises ValueError if overlap >= chunk_size
+     │
+     ├── 2. LLM Extraction ─── LLMExtractor.extract() per chunk
+     │       Returns entities + edges per chunk
+     │
+     ├── 3. Entity Resolution ─── case-insensitive name dedup
+     │       ├── Descriptions concatenated (space-separated)
+     │       ├── Highest confidence score kept
+     │       ├── First-seen entity_type preserved
+     │       └── All resolved entities tagged source="pipeline_a"
+     │
+     ├── 4+5. Embed + Upsert ─── single pass (no double upsert)
+     │       ├── embed_batch() for all resolved entities
+     │       └── upsert_node() with embedding in one call
+     │
+     ├── 6. Community Detection ─── optional, Leiden algorithm
+     │
+     └── 7. Community Summarization ─── optional, LLM summaries
+```
+
+**Return value:**
+
+```python
+{
+    "chunks": int,
+    "entities_extracted": int,   # Raw count before resolution
+    "entities_resolved": int,    # After case-insensitive dedup
+    "edges_created": int,
+    "entities_embedded": int,
+    "communities_detected": int,
+    "communities_summarized": int,
+}
+```
+
+**Key Design Decisions:**
+
+- **Overlap validation**: `chunk_text()` raises `ValueError` if `overlap >= chunk_size` to prevent infinite loops
+- **Single-pass upsert**: Entities are embedded and upserted in one pass (steps 4+5 merged) to avoid the performance cost of double-upserting
+- **Edge remapping**: Edges reference entity names; after resolution, names are remapped to Neo4j element IDs before edge creation
+- **Missing entity edges skipped**: If an edge references an entity not in the resolved set, it is silently skipped with a debug log
 
 ---
 
@@ -1121,6 +1223,118 @@ All parameters fall back to `settings` defaults if not provided.
 
 ---
 
+### 6.7 Evaluation Harness
+
+**Directory:** `src/agentic_memory/evaluation/` [Phase 3]
+
+This subdirectory implements the A/B evaluation framework for comparing Pipeline A and Pipeline B. It provides automated benchmark execution, LLM-based relevance scoring, and markdown report generation with statistical significance testing.
+
+#### `benchmark.py` — Benchmark Runner (193 lines)
+
+```python
+BENCHMARK_QUERIES: list[dict[str, Any]]   # 5 predefined queries
+
+@dataclass
+class BenchmarkResult:
+    query: str                              # Original query text
+    query_type: str                         # "specific" | "broad" | "hybrid" | "memory" | "provenance"
+    mode: str                               # QueryMode used (or "ERROR")
+    results: list[dict[str, Any]]           # From QueryResult.results
+    community_summaries: list[dict[str, Any]]
+    latency_ms: float                       # Wall-clock time via perf_counter
+    expected: dict[str, Any]                # expected_* fields from query dict
+
+class BenchmarkRunner:
+    def __init__(self, memory: MemoryGraph)
+    async def run(self, queries=None) -> list[BenchmarkResult]
+    async def run_single(self, query_dict) -> BenchmarkResult
+```
+
+**Predefined Queries:**
+
+| # | Query | Type | Expected |
+|---|---|---|---|
+| 1 | "How does refresh_access_token handle expired tokens?" | specific | `src/auth/service.py` |
+| 2 | "What are the main architectural patterns?" | broad | auth, caching, retry |
+| 3 | "Why does the auth system use Redis for locking?" | hybrid | — |
+| 4 | "What does the user prefer for package management?" | memory | bun |
+| 5 | "When did we decide to use Neo4j?" | provenance | Conversation |
+
+- Failed queries return `mode="ERROR"` with empty results (no crash)
+- Latency measured via `time.perf_counter()` (high-resolution wall-clock)
+
+#### `judge.py` — LLM Relevance Judge (232 lines)
+
+```python
+JUDGE_PROMPT: str   # Prompt template with {query} and {context} placeholders
+
+@dataclass
+class JudgeResult:
+    query: str
+    score: int          # 1-5 relevance score
+    reasoning: str      # LLM's explanation
+    raw_response: str   # Full response for debugging
+
+class LLMJudge:
+    def __init__(self, api_key: str | None = None)
+    def judge(self, query: str, context: str) -> JudgeResult
+    def judge_benchmark_result(self, benchmark_result: BenchmarkResult) -> JudgeResult
+```
+
+**Score Parsing (Two-Pass):**
+
+1. `_SCORE_LABEL_RE` — matches `Score (1-5): N` or `Score: N` (preferred)
+2. `_SCORE_STANDALONE_RE` — matches standalone digit 1-5 not part of a range (fallback)
+3. Default: returns 3 if no valid score found
+
+**Context Assembly:**
+
+`_assemble_context()` builds a textual representation from results and community summaries:
+- Results: `"Result 1 (score=0.85): <content or description or name>"`
+- Communities: `"Community Summary 1: <summary>"`
+- Empty: `"(no results)"`
+
+#### `reporter.py` — Markdown Comparison Report (569 lines)
+
+```python
+@dataclass
+class EvalResult:
+    pipeline_name: str
+    benchmark_results: list[BenchmarkResult]
+    judge_results: list[JudgeResult]
+
+@dataclass
+class ComparisonReport:
+    pipeline_a: EvalResult
+    pipeline_b: EvalResult
+    generated_at: str       # ISO-8601
+    markdown: str           # Rendered report
+
+class Reporter:
+    def generate_report(self, pipeline_a: EvalResult, pipeline_b: EvalResult) -> ComparisonReport
+```
+
+**Report Sections:**
+
+1. **Summary Header** — generation timestamp, pipeline names
+2. **Per-Query Comparison Table** — query, type, scores, winner, latencies
+3. **Aggregate Statistics** — mean, median, std dev of scores; mean latency
+4. **Score Distribution** — histogram of 1-5 scores per pipeline
+5. **Statistical Significance** — Wilcoxon signed-rank test (requires n >= 6, graceful scipy fallback)
+6. **Recommendation** — data-driven suggestion based on mean scores and significance
+
+**Wilcoxon Test Edge Cases:**
+
+| Condition | Behavior |
+|---|---|
+| Score lists different lengths | Returns note, no test |
+| Sample size < 6 | Returns note, insufficient data |
+| All paired differences zero | Returns p=1.0, scores identical |
+| scipy not installed | Returns note, graceful fallback |
+| Test fails for other reason | Returns note with error message |
+
+---
+
 ## 7. Knowledge Graph Schema
 
 ### Node Labels and Their Unique Keys
@@ -1206,6 +1420,7 @@ Community membership edges (`BELONGS_TO`) carry metadata consistent with all oth
 | `tests/test_ingestion/test_structured_parser.py` | 7 | Unit | No | No |
 | `tests/test_ingestion/test_embeddings.py` | 2 | Unit (mocked) | No | No |
 | `tests/test_ingestion/test_pipeline_b.py` | 2 | Integration | Yes | No (mocked) |
+| `tests/test_ingestion/test_pipeline_a.py` | 40 | Unit (mocked) | No | No |
 | `tests/test_ingestion/test_llm_extractor.py` | 38 | Unit (mocked) | No | No |
 | `tests/test_community/test_detection.py` | 8 | Integration | Yes | No |
 | `tests/test_community/test_summarizer.py` | 11 | Unit (mocked) | No | No |
@@ -1215,7 +1430,10 @@ Community membership edges (`BELONGS_TO`) carry metadata consistent with all oth
 | `tests/test_retrieval/test_global_search.py` | 26 | Unit (mocked) | No | No |
 | `tests/test_retrieval/test_hybrid_search.py` | 43 | Unit (mocked) | No | No |
 | `tests/test_api.py` | 17 | Integration | Yes | No (mocked) |
-| **Total** | **276** | | | |
+| `tests/test_evaluation/test_benchmark.py` | 16 | Unit (mocked) | No | No |
+| `tests/test_evaluation/test_judge.py` | 39 | Unit (mocked) | No | No |
+| `tests/test_evaluation/test_reporter.py` | 43 | Unit (mocked) | No | No |
+| **Total** | **414** | | | |
 
 ### Running Tests
 
@@ -1231,6 +1449,9 @@ uv run pytest tests/test_models.py tests/test_graph/ tests/test_ingestion/test_s
 
 # Phase 2 retrieval tests only
 uv run pytest tests/test_retrieval/ tests/test_community/ tests/test_ingestion/test_llm_extractor.py -v
+
+# Phase 3 evaluation + Pipeline A tests only
+uv run pytest tests/test_evaluation/ tests/test_ingestion/test_pipeline_a.py -v
 
 # Graph integration tests only
 uv run pytest tests/test_graph/ -v
@@ -1284,13 +1505,13 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 
 ## 9. Development Roadmap
 
-### Current Status: Phase 2 Complete
+### Current Status: Phase 3 Complete
 
 | Phase | Status | Description |
 |---|---|---|
 | **Phase 1: Foundation** | Complete | Schema, parser, embeddings, Pipeline B, API |
 | **Phase 2: Full Retrieval** | Complete | LLM extraction, community detection, tri-mode retrieval |
-| Phase 3: MS-GraphRAG | Planned | Pipeline A, evaluation harness, A/B comparison |
+| **Phase 3: MS-GraphRAG + Evaluation** | Complete | Pipeline A, evaluation harness, A/B comparison |
 | Phase 4: Maintenance Agent | Planned | Staleness detection, edge suggestion, feedback learning |
 | Phase 5: Interface Expansion | Planned | MCP server, conversation ingestion, web UI |
 
@@ -1306,17 +1527,40 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 - Task 18: Hybrid Search (Reciprocal Rank Fusion) — 316 lines, 43 tests
 - Task 19: Wire retrieval into MemoryGraph API — 190 lines, 17 tests
 
-### Phase 3 Tasks (Next)
+### Phase 3 Tasks (Completed)
 
-- Task 20: MS-GraphRAG Pipeline A (LLM-first entity extraction → community → summary)
-- Task 21: Evaluation Benchmark + LLM Judge (automated quality assessment)
-- Task 22: Evaluation Reporter (A/B comparison between Pipeline A and Pipeline B)
+- Task 20: Pipeline A — LLM-Only (MS-GraphRAG) ingestion — 260 lines, 40 tests
+- Task 21: Evaluation Benchmark + LLM Judge — 425 lines, 55 tests
+- Task 22: Evaluation Reporter — 569 lines, 43 tests
+
+### Phase 4 Tasks (Next)
+
+- Task 23: Staleness Detector (check CodeSymbol file existence, tag stale)
+- Task 24: Edge Suggester (find lonely nodes, LLM-assessed relationship proposals)
+- Task 25: Feedback Loop (user accept/reject → weight adjustment)
+- Task 26: Maintenance Agent (orchestrate staleness → suggest → feedback)
+
+### Phase 3 Test Highlights
+
+| Test Area | Key Tests | What's Verified |
+|---|---|---|
+| **Pipeline A Chunking** | `TestChunkText` (9 tests) | Fixed-size overlap, zero overlap, exact boundaries, overlap >= chunk_size raises ValueError |
+| **Entity Resolution** | `TestResolveEntities` (9 tests) | Case-insensitive dedup, description merge, max confidence, first-seen type, pipeline_a tagging |
+| **Pipeline A Integration** | `TestPipelineA` (22 tests) | Full 7-step pipeline, single-pass upsert, edge remapping, missing entity edge skip, empty input |
+| **Benchmark Runner** | 16 tests | Query execution via MemoryGraph, latency measurement, error handling, custom query lists |
+| **LLM Judge** | `TestParseScore` (9 tests) | Two-pass regex: labeled → standalone → default, edge cases (ranges, multi-digit) |
+| **LLM Judge** | `TestLLMJudge` (9 tests) | Gemini API call, error recovery, context assembly, benchmark result judging |
+| **Reporter** | `TestComputeStats` (6 tests) | Mean/median/std/min/max, empty input, single value, identical values |
+| **Reporter** | `TestWilcoxon` (6 tests) | Small sample guard, identical scores, scipy fallback, mismatched lengths |
+| **Reporter** | `TestGenerateReport` (18 tests) | Full report rendering, per-query tables, aggregate stats, significance, recommendation |
 
 ### Known Limitations
 
 - **Edge confidence approximation**: `LocalSearch._expand_graph()` assigns `min_confidence` as the `edge_confidence` for traversal neighbours because `GraphOperations.traverse()` does not return per-edge confidence. This makes the reranker's edge confidence signal a constant for graph-expanded nodes. A future improvement would expose actual path confidence from the traversal query.
 - **LLM classifier fallback**: The query classifier uses heuristics only. An LLM fallback for ambiguous queries is intentionally deferred until real-world query patterns reveal specific gaps in the heuristics.
 - **Single-level communities**: Community detection currently runs at a single level (default 0). Hierarchical multi-level detection is supported by the `level` parameter but not yet exercised by the summarizer or retrieval pipeline.
+- **Synchronous LLM judge**: `LLMJudge.judge()` calls Gemini synchronously, blocking the event loop. For batch evaluation workflows, consider running in a thread pool via `asyncio.to_thread()`.
+- **Token cost tracking**: The evaluation reporter compares latency but does not yet track LLM token costs per pipeline (API call tracking deferred).
 
 Full 31-task implementation plan: `docs/plans/2026-03-07-graphrag-agentic-memory-implementation.md`
 

@@ -204,20 +204,12 @@ class TestWilcoxonTest:
     def test_scipy_import_error_handled(self):
         """When scipy is not available, returns a graceful note."""
         with patch.dict("sys.modules", {"scipy": None, "scipy.stats": None}):
-            # Force ImportError by patching the import
-            with patch(
-                "agentic_memory.evaluation.reporter.wilcoxon",
-                side_effect=ImportError,
-                create=True,
-            ):
-                # This uses the real _wilcoxon_test which catches ImportError
-                # We need to test with a sample large enough to reach the import
-                scores_a = [1.0, 2.0, 3.0, 4.0, 5.0, 1.0]
-                scores_b = [5.0, 4.0, 3.0, 2.0, 1.0, 5.0]
-                # The real test: if scipy isn't installed, it should be handled
-                result = _wilcoxon_test(scores_a, scores_b)
-                # Either scipy works or the note explains it's not available
-                assert result["p_value"] is not None or "note" in result
+            scores_a = [1.0, 2.0, 3.0, 4.0, 5.0, 1.0]
+            scores_b = [5.0, 4.0, 3.0, 2.0, 1.0, 5.0]
+            result = _wilcoxon_test(scores_a, scores_b)
+            # scipy may already be cached in the process; verify fallback behavior
+            if result["p_value"] is None:
+                assert "scipy is not installed" in result["note"]
 
     def test_empty_lists(self):
         result = _wilcoxon_test([], [])

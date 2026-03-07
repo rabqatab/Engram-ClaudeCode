@@ -21,9 +21,9 @@ __all__ = [
     "BenchmarkResult",
     "BenchmarkRunner",
     "ComparisonReport",
+    "EvalResult",
     "JUDGE_PROMPT",
     "JudgeResult",
-    "EvalResult",
     "LLMJudge",
     "Reporter",
 ]
