@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -19,8 +19,6 @@ from agentic_memory.maintenance.staleness import StalenessDetector, StalenessRep
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-NOW = datetime(2026, 3, 7, 12, 0, 0, tzinfo=UTC)
 
 
 def _make_symbol_record(

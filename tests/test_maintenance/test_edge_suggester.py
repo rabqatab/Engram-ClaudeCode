@@ -7,7 +7,7 @@ so these tests run without a live Neo4j instance or real Gemini API calls.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -557,9 +557,9 @@ class TestCustomParameters:
         await suggester.suggest(max_age_days=30)
 
         call_args = mock_graph_ops.client.execute.call_args
-        query = call_args[0][0]
-        # The query should use the custom duration
-        assert "P30D" in query
+        params = call_args[0][1] if len(call_args[0]) > 1 else call_args[1]
+        # The duration should be passed as a parameter
+        assert params.get("age_duration") == "P30D"
 
     async def test_custom_min_edges(self, suggester, mock_graph_ops):
         mock_graph_ops.client.execute.return_value = []

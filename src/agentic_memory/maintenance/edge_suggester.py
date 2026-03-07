@@ -155,15 +155,18 @@ class EdgeSuggester:
         self, max_age_days: int, min_edges: int,
     ) -> list[dict[str, Any]]:
         """Query Neo4j for recently created nodes with few connections."""
-        query = f"""
+        query = """
             MATCH (n)
-            WHERE n.created_at > datetime() - duration('P{max_age_days}D')
+            WHERE n.created_at > datetime() - duration($age_duration)
             AND size((n)--()) < $min_edges
             RETURN elementId(n) AS id,
                    labels(n) AS labels,
                    properties(n) AS props
         """
-        return await self._ops.client.execute(query, {"min_edges": min_edges})
+        return await self._ops.client.execute(query, {
+            "age_duration": f"P{max_age_days}D",
+            "min_edges": min_edges,
+        })
 
     @staticmethod
     def _resolve_index(labels: list[str]) -> str | None:
