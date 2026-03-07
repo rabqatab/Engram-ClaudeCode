@@ -30,13 +30,8 @@ class ConsolidationReport:
 class ConsolidationEngine:
     """Consolidates the knowledge graph by merging duplicates and pruning orphans."""
 
-    def __init__(
-        self,
-        ops: GraphOperations,
-        embeddings: Any | None = None,
-    ) -> None:
+    def __init__(self, ops: GraphOperations) -> None:
         self._ops = ops
-        self._embeddings = embeddings
 
     async def consolidate(
         self,
@@ -92,7 +87,7 @@ class ConsolidationEngine:
         }
 
         # Find duplicate pairs via vector search
-        duplicate_pairs: list[tuple[str, str]] = []
+        duplicate_pairs: set[tuple[str, str]] = set()
         for entity in entities:
             node_id = entity["id"]
             props = entity["props"]
@@ -115,9 +110,7 @@ class ConsolidationEngine:
                 score = candidate.get("score", 0.0)
                 if score >= similarity_threshold:
                     # Add as a pair (ordered to avoid duplicates)
-                    pair = (min(node_id, cand_id), max(node_id, cand_id))
-                    if pair not in duplicate_pairs:
-                        duplicate_pairs.append(pair)
+                    duplicate_pairs.add((min(node_id, cand_id), max(node_id, cand_id)))
 
         if not duplicate_pairs:
             return
@@ -144,7 +137,7 @@ class ConsolidationEngine:
 
     @staticmethod
     def _build_clusters(
-        pairs: list[tuple[str, str]],
+        pairs: set[tuple[str, str]] | list[tuple[str, str]],
     ) -> list[list[str]]:
         """Build transitive clusters from pairs using union-find.
 

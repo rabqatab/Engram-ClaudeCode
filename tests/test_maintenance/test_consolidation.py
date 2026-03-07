@@ -639,19 +639,13 @@ class TestSimilarityThreshold:
 
 
 # ---------------------------------------------------------------------------
-# Constructor accepts optional embeddings parameter
+# Constructor
 # ---------------------------------------------------------------------------
 
 
 class TestConstructor:
-    """The ConsolidationEngine constructor should accept ops and optional embeddings."""
+    """The ConsolidationEngine constructor should accept ops."""
 
-    def test_constructor_with_ops_only(self, mock_graph_ops):
+    def test_constructor_with_ops(self, mock_graph_ops):
         engine = ConsolidationEngine(mock_graph_ops)
         assert engine._ops is mock_graph_ops
-
-    def test_constructor_with_embeddings(self, mock_graph_ops):
-        mock_embeddings = MagicMock()
-        engine = ConsolidationEngine(mock_graph_ops, embeddings=mock_embeddings)
-        assert engine._ops is mock_graph_ops
-        assert engine._embeddings is mock_embeddings
