@@ -253,7 +253,7 @@ def _flatten_community_members(
     candidates: list[ScoredCandidate] = []
     for cr in community_results:
         for member in cr.key_members:
-            node_id = member.get("name", "") or member.get("properties", {}).get("name", "")
+            node_id = member.get("id", "") or member.get("name", "") or member.get("properties", {}).get("name", "")
             if not node_id:
                 continue
             candidates.append(ScoredCandidate(

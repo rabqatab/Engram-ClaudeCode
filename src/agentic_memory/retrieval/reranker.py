@@ -27,6 +27,7 @@ _SIGNAL_KEYS = frozenset({
     "hop_distance",
     "created_at",
     "source",
+    "labels",
 })
 
 # ---------------------------------------------------------------------------

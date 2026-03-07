@@ -214,6 +214,9 @@ class LocalSearch:
                     "node_id": record["id"],
                     "vector_score": 0.0,  # no direct vector match
                     "hop_distance": int(record.get("distance", 1)),
+                    # Approximation: actual per-edge confidence is not returned
+                    # by traverse(); using min_confidence as a floor estimate.
+                    # TODO: Expose path confidence from traverse() for accuracy.
                     "edge_confidence": min_confidence,
                     "labels": record.get("labels", []),
                     **record.get("props", {}),

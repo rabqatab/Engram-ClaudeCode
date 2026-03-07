@@ -201,7 +201,8 @@ class GlobalSearch:
         """
         query = """
             MATCH (member)-[r:BELONGS_TO]->(c:Community {id: $community_id})
-            RETURN labels(member) AS labels,
+            RETURN elementId(member) AS id,
+                   labels(member) AS labels,
                    properties(member) AS properties
             ORDER BY coalesce(r.confidence, 1.0) DESC
             LIMIT $limit
@@ -212,6 +213,7 @@ class GlobalSearch:
         })
         return [
             {
+                "id": rec.get("id", ""),
                 "name": rec.get("properties", {}).get("name", ""),
                 "labels": rec.get("labels", []),
                 "properties": rec.get("properties", {}),
