@@ -289,3 +289,386 @@ class TestQueryMethod:
 
         assert result.community_summaries == []
         assert result.mode == "GLOBAL"
+
+
+# ---------------------------------------------------------------------------
+# Maintenance method tests (unit tests with fully mocked components)
+# ---------------------------------------------------------------------------
+
+
+class TestMaintenanceMethods:
+    """Tests for MemoryGraph maintenance wiring: run_maintenance,
+    review_suggestions, and feedback."""
+
+    @pytest.fixture
+    def memory_graph(self):
+        """Create a MemoryGraph with mocked _ops (simulates post-connect state)."""
+        with patch("agentic_memory.api.EmbeddingService"):
+            mg = MemoryGraph()
+            mg._ops = MagicMock()  # simulate connect() having been called
+            mg._embeddings = MagicMock()
+            return mg
+
+    # -----------------------------------------------------------------------
+    # run_maintenance() tests
+    # -----------------------------------------------------------------------
+
+    async def test_run_maintenance_all_enabled(self, memory_graph):
+        """run_maintenance() with all flags enabled returns all three reports."""
+        fake_staleness_report = MagicMock()
+        fake_staleness_report.total_scanned = 5
+        fake_suggestions = [MagicMock()]
+        fake_consolidation_report = MagicMock()
+        fake_consolidation_report.duplicates_merged = 2
+
+        with (
+            patch(
+                "agentic_memory.api.StalenessDetector"
+            ) as mock_sd_cls,
+            patch(
+                "agentic_memory.api.EdgeSuggester"
+            ) as mock_es_cls,
+            patch(
+                "agentic_memory.api.RejectionFilter"
+            ) as mock_rf_cls,
+            patch(
+                "agentic_memory.api.ConsolidationEngine"
+            ) as mock_ce_cls,
+        ):
+            # StalenessDetector mock
+            mock_sd = AsyncMock()
+            mock_sd.scan.return_value = fake_staleness_report
+            mock_sd_cls.return_value = mock_sd
+
+            # EdgeSuggester mock
+            mock_es = AsyncMock()
+            mock_es.suggest.return_value = fake_suggestions
+            mock_es_cls.return_value = mock_es
+
+            # RejectionFilter mock (would_reject is sync, load is async)
+            mock_rf = MagicMock()
+            mock_rf.load = AsyncMock()
+            mock_rf.would_reject.return_value = False
+            mock_rf_cls.return_value = mock_rf
+
+            # ConsolidationEngine mock
+            mock_ce = AsyncMock()
+            mock_ce.consolidate.return_value = fake_consolidation_report
+            mock_ce_cls.return_value = mock_ce
+
+            result = await memory_graph.run_maintenance(
+                project_root="/tmp/project",
+            )
+
+            assert result["staleness_report"] is fake_staleness_report
+            assert len(result["suggestions"]) == 1
+            assert result["consolidation_report"] is fake_consolidation_report
+
+            mock_sd_cls.assert_called_once()
+            mock_es_cls.assert_called_once()
+            mock_ce_cls.assert_called_once()
+
+    async def test_run_maintenance_staleness_disabled(self, memory_graph):
+        """run_maintenance() with include_staleness=False skips staleness."""
+        with (
+            patch(
+                "agentic_memory.api.StalenessDetector"
+            ) as mock_sd_cls,
+            patch(
+                "agentic_memory.api.EdgeSuggester"
+            ) as mock_es_cls,
+            patch(
+                "agentic_memory.api.RejectionFilter"
+            ) as mock_rf_cls,
+            patch(
+                "agentic_memory.api.ConsolidationEngine"
+            ) as mock_ce_cls,
+        ):
+            mock_es = AsyncMock()
+            mock_es.suggest.return_value = []
+            mock_es_cls.return_value = mock_es
+
+            mock_rf = AsyncMock()
+            mock_rf.load = AsyncMock()
+            mock_rf_cls.return_value = mock_rf
+
+            mock_ce = AsyncMock()
+            mock_ce.consolidate.return_value = MagicMock()
+            mock_ce_cls.return_value = mock_ce
+
+            result = await memory_graph.run_maintenance(
+                include_staleness=False,
+            )
+
+            assert result["staleness_report"] is None
+            mock_sd_cls.assert_not_called()
+
+    async def test_run_maintenance_suggestions_disabled(self, memory_graph):
+        """run_maintenance() with include_suggestions=False skips edge suggestions."""
+        with (
+            patch(
+                "agentic_memory.api.StalenessDetector"
+            ) as mock_sd_cls,
+            patch(
+                "agentic_memory.api.EdgeSuggester"
+            ) as mock_es_cls,
+            patch(
+                "agentic_memory.api.RejectionFilter"
+            ) as mock_rf_cls,
+            patch(
+                "agentic_memory.api.ConsolidationEngine"
+            ) as mock_ce_cls,
+        ):
+            mock_sd = AsyncMock()
+            mock_sd.scan.return_value = MagicMock()
+            mock_sd_cls.return_value = mock_sd
+
+            mock_ce = AsyncMock()
+            mock_ce.consolidate.return_value = MagicMock()
+            mock_ce_cls.return_value = mock_ce
+
+            result = await memory_graph.run_maintenance(
+                project_root="/tmp/project",
+                include_suggestions=False,
+            )
+
+            assert result["suggestions"] is None
+            mock_es_cls.assert_not_called()
+            mock_rf_cls.assert_not_called()
+
+    async def test_run_maintenance_consolidation_disabled(self, memory_graph):
+        """run_maintenance() with include_consolidation=False skips consolidation."""
+        with (
+            patch(
+                "agentic_memory.api.StalenessDetector"
+            ) as mock_sd_cls,
+            patch(
+                "agentic_memory.api.EdgeSuggester"
+            ) as mock_es_cls,
+            patch(
+                "agentic_memory.api.RejectionFilter"
+            ) as mock_rf_cls,
+            patch(
+                "agentic_memory.api.ConsolidationEngine"
+            ) as mock_ce_cls,
+        ):
+            mock_sd = AsyncMock()
+            mock_sd.scan.return_value = MagicMock()
+            mock_sd_cls.return_value = mock_sd
+
+            mock_es = AsyncMock()
+            mock_es.suggest.return_value = []
+            mock_es_cls.return_value = mock_es
+
+            mock_rf = AsyncMock()
+            mock_rf.load = AsyncMock()
+            mock_rf_cls.return_value = mock_rf
+
+            result = await memory_graph.run_maintenance(
+                project_root="/tmp/project",
+                include_consolidation=False,
+            )
+
+            assert result["consolidation_report"] is None
+            mock_ce_cls.assert_not_called()
+
+    async def test_run_maintenance_filters_rejected_suggestions(self, memory_graph):
+        """run_maintenance() filters out previously rejected edge suggestions."""
+        from agentic_memory.maintenance.edge_suggester import EdgeSuggestion
+        from agentic_memory.models.edges import EdgeType
+
+        suggestion_keep = EdgeSuggestion(
+            source_id="s1", target_id="t1", edge_type=EdgeType.RELATED_TO,
+            confidence=0.9, reason="related", source_label="A", target_label="B",
+        )
+        suggestion_reject = EdgeSuggestion(
+            source_id="s2", target_id="t2", edge_type=EdgeType.RELATED_TO,
+            confidence=0.8, reason="also related", source_label="C", target_label="D",
+        )
+
+        with (
+            patch(
+                "agentic_memory.api.StalenessDetector"
+            ) as mock_sd_cls,
+            patch(
+                "agentic_memory.api.EdgeSuggester"
+            ) as mock_es_cls,
+            patch(
+                "agentic_memory.api.RejectionFilter"
+            ) as mock_rf_cls,
+            patch(
+                "agentic_memory.api.ConsolidationEngine"
+            ) as mock_ce_cls,
+        ):
+            mock_sd = AsyncMock()
+            mock_sd.scan.return_value = MagicMock()
+            mock_sd_cls.return_value = mock_sd
+
+            mock_es = AsyncMock()
+            mock_es.suggest.return_value = [suggestion_keep, suggestion_reject]
+            mock_es_cls.return_value = mock_es
+
+            mock_rf = MagicMock()
+            mock_rf.load = AsyncMock()
+            # Reject the second suggestion
+            mock_rf.would_reject.side_effect = lambda s, t: (s == "s2" and t == "t2")
+            mock_rf_cls.return_value = mock_rf
+
+            mock_ce = AsyncMock()
+            mock_ce.consolidate.return_value = MagicMock()
+            mock_ce_cls.return_value = mock_ce
+
+            result = await memory_graph.run_maintenance(
+                project_root="/tmp/project",
+            )
+
+            assert len(result["suggestions"]) == 1
+            assert result["suggestions"][0] is suggestion_keep
+
+    async def test_run_maintenance_before_connect(self):
+        """run_maintenance() before connect() raises AssertionError."""
+        mg = MemoryGraph()
+        with pytest.raises(AssertionError, match="Call connect\\(\\) first"):
+            await mg.run_maintenance()
+
+    # -----------------------------------------------------------------------
+    # review_suggestions() tests
+    # -----------------------------------------------------------------------
+
+    async def test_review_suggestions_returns_dicts(self, memory_graph):
+        """review_suggestions() returns serialized dicts."""
+        from agentic_memory.maintenance.edge_suggester import EdgeSuggestion
+        from agentic_memory.models.edges import EdgeType
+
+        suggestion = EdgeSuggestion(
+            source_id="s1", target_id="t1", edge_type=EdgeType.RELATED_TO,
+            confidence=0.9, reason="related", source_label="A", target_label="B",
+        )
+
+        with (
+            patch("agentic_memory.api.EdgeSuggester") as mock_es_cls,
+            patch("agentic_memory.api.RejectionFilter") as mock_rf_cls,
+        ):
+            mock_es = AsyncMock()
+            mock_es.suggest.return_value = [suggestion]
+            mock_es_cls.return_value = mock_es
+
+            mock_rf = MagicMock()
+            mock_rf.load = AsyncMock()
+            mock_rf.would_reject.return_value = False
+            mock_rf_cls.return_value = mock_rf
+
+            result = await memory_graph.review_suggestions()
+
+            assert len(result) == 1
+            assert isinstance(result[0], dict)
+            assert result[0]["source_id"] == "s1"
+            assert result[0]["target_id"] == "t1"
+            assert result[0]["edge_type"] == "RELATED_TO"
+            assert result[0]["confidence"] == 0.9
+            assert result[0]["reason"] == "related"
+
+    async def test_review_suggestions_filters_rejected(self, memory_graph):
+        """review_suggestions() filters out rejected pairs."""
+        from agentic_memory.maintenance.edge_suggester import EdgeSuggestion
+        from agentic_memory.models.edges import EdgeType
+
+        s1 = EdgeSuggestion(
+            source_id="s1", target_id="t1", edge_type=EdgeType.RELATED_TO,
+            confidence=0.9, reason="good", source_label="A", target_label="B",
+        )
+        s2 = EdgeSuggestion(
+            source_id="s2", target_id="t2", edge_type=EdgeType.RELATED_TO,
+            confidence=0.8, reason="bad", source_label="C", target_label="D",
+        )
+
+        with (
+            patch("agentic_memory.api.EdgeSuggester") as mock_es_cls,
+            patch("agentic_memory.api.RejectionFilter") as mock_rf_cls,
+        ):
+            mock_es = AsyncMock()
+            mock_es.suggest.return_value = [s1, s2]
+            mock_es_cls.return_value = mock_es
+
+            mock_rf = MagicMock()
+            mock_rf.load = AsyncMock()
+            mock_rf.would_reject.side_effect = lambda s, t: (s == "s2" and t == "t2")
+            mock_rf_cls.return_value = mock_rf
+
+            result = await memory_graph.review_suggestions()
+
+            assert len(result) == 1
+            assert result[0]["source_id"] == "s1"
+
+    async def test_review_suggestions_passes_params(self, memory_graph):
+        """review_suggestions() passes max_age_days and min_edges to EdgeSuggester."""
+        with (
+            patch("agentic_memory.api.EdgeSuggester") as mock_es_cls,
+            patch("agentic_memory.api.RejectionFilter") as mock_rf_cls,
+        ):
+            mock_es = AsyncMock()
+            mock_es.suggest.return_value = []
+            mock_es_cls.return_value = mock_es
+
+            mock_rf = MagicMock()
+            mock_rf.load = AsyncMock()
+            mock_rf_cls.return_value = mock_rf
+
+            await memory_graph.review_suggestions(max_age_days=14, min_edges=3)
+
+            mock_es.suggest.assert_awaited_once_with(
+                max_age_days=14, min_edges=3,
+            )
+
+    async def test_review_suggestions_before_connect(self):
+        """review_suggestions() before connect() raises AssertionError."""
+        mg = MemoryGraph()
+        with pytest.raises(AssertionError, match="Call connect\\(\\) first"):
+            await mg.review_suggestions()
+
+    # -----------------------------------------------------------------------
+    # feedback() tests
+    # -----------------------------------------------------------------------
+
+    async def test_feedback_records_accepted(self, memory_graph):
+        """feedback() records an accepted edge."""
+        with patch("agentic_memory.api.FeedbackRecorder") as mock_fr_cls:
+            mock_fr = AsyncMock()
+            mock_fr.record.return_value = "feedback-node-123"
+            mock_fr_cls.return_value = mock_fr
+
+            node_id = await memory_graph.feedback(
+                action="edge_accepted",
+                source_id="s1",
+                target_id="t1",
+                reason="looks correct",
+            )
+
+            assert node_id == "feedback-node-123"
+            mock_fr.record.assert_awaited_once_with(
+                "edge_accepted", "s1", "t1", "looks correct",
+            )
+
+    async def test_feedback_records_rejected(self, memory_graph):
+        """feedback() records a rejected edge."""
+        with patch("agentic_memory.api.FeedbackRecorder") as mock_fr_cls:
+            mock_fr = AsyncMock()
+            mock_fr.record.return_value = "feedback-node-456"
+            mock_fr_cls.return_value = mock_fr
+
+            node_id = await memory_graph.feedback(
+                action="edge_rejected",
+                source_id="s1",
+                target_id="t1",
+            )
+
+            assert node_id == "feedback-node-456"
+            mock_fr.record.assert_awaited_once_with(
+                "edge_rejected", "s1", "t1", None,
+            )
+
+    async def test_feedback_before_connect(self):
+        """feedback() before connect() raises AssertionError."""
+        mg = MemoryGraph()
+        with pytest.raises(AssertionError, match="Call connect\\(\\) first"):
+            await mg.feedback("edge_accepted", "s1", "t1")

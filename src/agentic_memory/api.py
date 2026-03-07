@@ -11,6 +11,10 @@ from agentic_memory.graph.schema import setup_schema
 from agentic_memory.graph.operations import GraphOperations
 from agentic_memory.ingestion.embeddings import EmbeddingService
 from agentic_memory.ingestion.pipeline_b import PipelineB
+from agentic_memory.maintenance.consolidation import ConsolidationEngine
+from agentic_memory.maintenance.edge_suggester import EdgeSuggester
+from agentic_memory.maintenance.feedback import FeedbackRecorder, RejectionFilter
+from agentic_memory.maintenance.staleness import StalenessDetector
 from agentic_memory.models.nodes import Memory
 from agentic_memory.retrieval.classifier import QueryMode, classify_query
 from agentic_memory.retrieval.global_search import CommunityResult, GlobalSearch
@@ -155,6 +159,134 @@ class MemoryGraph:
             mode=query_mode.value,
         )
 
+    # ------------------------------------------------------------------
+    # Maintenance methods
+    # ------------------------------------------------------------------
+
+    async def run_maintenance(
+        self,
+        project_root: str | None = None,
+        include_staleness: bool = True,
+        include_suggestions: bool = True,
+        include_consolidation: bool = True,
+    ) -> dict[str, Any]:
+        """Run maintenance tasks on the knowledge graph.
+
+        Parameters
+        ----------
+        project_root:
+            Filesystem path used by the staleness detector to verify that
+            source files still exist.  Required when *include_staleness* is
+            True.
+        include_staleness:
+            Run the staleness scan (requires *project_root*).
+        include_suggestions:
+            Run the edge suggester and filter through the rejection filter.
+        include_consolidation:
+            Run the consolidation engine (duplicate merge, orphan prune).
+
+        Returns
+        -------
+        dict
+            Keys ``staleness_report``, ``suggestions``, and
+            ``consolidation_report``.  Each is ``None`` when its
+            corresponding flag is ``False``.
+        """
+        assert self._ops is not None, "Call connect() first"
+
+        result: dict[str, Any] = {
+            "staleness_report": None,
+            "suggestions": None,
+            "consolidation_report": None,
+        }
+
+        # 1. Staleness scan
+        if include_staleness and project_root is not None:
+            detector = StalenessDetector(self._ops, Path(project_root))
+            result["staleness_report"] = await detector.scan()
+
+        # 2. Edge suggestions (with rejection filtering)
+        if include_suggestions:
+            rejection_filter = RejectionFilter(self._ops)
+            await rejection_filter.load()
+
+            suggester = EdgeSuggester(self._ops)
+            raw_suggestions = await suggester.suggest()
+
+            result["suggestions"] = [
+                s for s in raw_suggestions
+                if not rejection_filter.would_reject(s.source_id, s.target_id)
+            ]
+
+        # 3. Consolidation
+        if include_consolidation:
+            engine = ConsolidationEngine(self._ops)
+            result["consolidation_report"] = await engine.consolidate()
+
+        return result
+
+    async def review_suggestions(
+        self,
+        max_age_days: int = 7,
+        min_edges: int = 2,
+    ) -> list[dict[str, Any]]:
+        """Get edge suggestions for review.
+
+        Returns a list of suggestion dicts, each containing
+        ``source_id``, ``target_id``, ``edge_type``, ``confidence``,
+        and ``reason``.  Previously rejected pairs are filtered out.
+
+        Parameters
+        ----------
+        max_age_days:
+            Only consider nodes created in the last *N* days.
+        min_edges:
+            Nodes with fewer than this many edges are "lonely".
+        """
+        assert self._ops is not None, "Call connect() first"
+
+        rejection_filter = RejectionFilter(self._ops)
+        await rejection_filter.load()
+
+        suggester = EdgeSuggester(self._ops)
+        raw = await suggester.suggest(max_age_days=max_age_days, min_edges=min_edges)
+
+        return [
+            _serialize_edge_suggestion(s)
+            for s in raw
+            if not rejection_filter.would_reject(s.source_id, s.target_id)
+        ]
+
+    async def feedback(
+        self,
+        action: str,
+        source_id: str,
+        target_id: str,
+        reason: str | None = None,
+    ) -> str:
+        """Record feedback on an edge suggestion.
+
+        Parameters
+        ----------
+        action:
+            Feedback action, e.g. ``"edge_accepted"`` or ``"edge_rejected"``.
+        source_id:
+            Element ID of the source node.
+        target_id:
+            Element ID of the target node.
+        reason:
+            Optional user-provided reason for the decision.
+
+        Returns
+        -------
+        str
+            The Neo4j element ID of the created Feedback node.
+        """
+        assert self._ops is not None, "Call connect() first"
+
+        recorder = FeedbackRecorder(self._ops)
+        return await recorder.record(action, source_id, target_id, reason)
+
 
 # ---------------------------------------------------------------------------
 # Serialization helpers
@@ -188,3 +320,16 @@ def _serialize_community_results(
         }
         for cr in results
     ]
+
+
+def _serialize_edge_suggestion(suggestion: Any) -> dict[str, Any]:
+    """Convert an EdgeSuggestion dataclass to a plain dict."""
+    return {
+        "source_id": suggestion.source_id,
+        "target_id": suggestion.target_id,
+        "edge_type": suggestion.edge_type.value,
+        "confidence": suggestion.confidence,
+        "reason": suggestion.reason,
+        "source_label": suggestion.source_label,
+        "target_label": suggestion.target_label,
+    }
