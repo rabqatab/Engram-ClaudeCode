@@ -201,7 +201,11 @@ class MemoryGraph:
         }
 
         # 1. Staleness scan
-        if include_staleness and project_root is not None:
+        if include_staleness:
+            if project_root is None:
+                raise ValueError(
+                    "project_root is required when include_staleness is True"
+                )
             detector = StalenessDetector(self._ops, Path(project_root))
             result["staleness_report"] = await detector.scan()
 
@@ -214,7 +218,8 @@ class MemoryGraph:
             raw_suggestions = await suggester.suggest()
 
             result["suggestions"] = [
-                s for s in raw_suggestions
+                _serialize_edge_suggestion(s)
+                for s in raw_suggestions
                 if not rejection_filter.would_reject(s.source_id, s.target_id)
             ]
 

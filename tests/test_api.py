@@ -315,9 +315,15 @@ class TestMaintenanceMethods:
 
     async def test_run_maintenance_all_enabled(self, memory_graph):
         """run_maintenance() with all flags enabled returns all three reports."""
+        from agentic_memory.maintenance.edge_suggester import EdgeSuggestion
+        from agentic_memory.models.edges import EdgeType
+
         fake_staleness_report = MagicMock()
         fake_staleness_report.total_scanned = 5
-        fake_suggestions = [MagicMock()]
+        fake_suggestion = EdgeSuggestion(
+            source_id="s1", target_id="t1", edge_type=EdgeType.RELATED_TO,
+            confidence=0.9, reason="related", source_label="A", target_label="B",
+        )
         fake_consolidation_report = MagicMock()
         fake_consolidation_report.duplicates_merged = 2
 
@@ -342,7 +348,7 @@ class TestMaintenanceMethods:
 
             # EdgeSuggester mock
             mock_es = AsyncMock()
-            mock_es.suggest.return_value = fake_suggestions
+            mock_es.suggest.return_value = [fake_suggestion]
             mock_es_cls.return_value = mock_es
 
             # RejectionFilter mock (would_reject is sync, load is async)
@@ -362,6 +368,8 @@ class TestMaintenanceMethods:
 
             assert result["staleness_report"] is fake_staleness_report
             assert len(result["suggestions"]) == 1
+            assert isinstance(result["suggestions"][0], dict)
+            assert result["suggestions"][0]["source_id"] == "s1"
             assert result["consolidation_report"] is fake_consolidation_report
 
             mock_sd_cls.assert_called_once()
@@ -523,7 +531,13 @@ class TestMaintenanceMethods:
             )
 
             assert len(result["suggestions"]) == 1
-            assert result["suggestions"][0] is suggestion_keep
+            assert isinstance(result["suggestions"][0], dict)
+            assert result["suggestions"][0]["source_id"] == "s1"
+
+    async def test_run_maintenance_staleness_requires_project_root(self, memory_graph):
+        """run_maintenance() raises ValueError if staleness enabled but no project_root."""
+        with pytest.raises(ValueError, match="project_root is required"):
+            await memory_graph.run_maintenance(include_staleness=True)
 
     async def test_run_maintenance_before_connect(self):
         """run_maintenance() before connect() raises AssertionError."""
