@@ -68,7 +68,7 @@ A GraphRAG memory system for AI agents. Dual-pipeline ingestion (structure-first
 ### Install
 
 ```bash
-git clone https://github.com/your-username/engram.git
+git clone https://github.com/rabqatab/Engram-ClaudeCode.git
 cd engram
 uv pip install -e ".[dev]"
 ```
@@ -222,3 +222,7 @@ obsidian-plugin/            # Obsidian plugin
 - **API:** FastAPI + FastMCP
 - **Frontend:** Next.js 14, TypeScript, Tailwind CSS
 - **Community Detection:** Leiden algorithm (igraph + leidenalg)
+
+## Author
+
+**Minhan Nick Cho** — [@rabqatab](https://github.com/rabqatab)
