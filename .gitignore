@@ -8,3 +8,29 @@ build/
 .pytest_cache/
 uv.lock
 .ruff_cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Claude Code
+.claude/
+
+# Environment
+.env
+.env.*
+
+# Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# Obsidian plugin build artifacts
+obsidian-plugin/node_modules/
+obsidian-plugin/main.js
