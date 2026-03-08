@@ -59,6 +59,7 @@ def _make_traverse_result(
 def mock_embedding_service() -> MagicMock:
     svc = MagicMock()
     svc.embed.return_value = FAKE_EMBEDDING
+    svc.embed_query.return_value = FAKE_EMBEDDING
     return svc
 
 
@@ -142,7 +143,7 @@ class TestEmbedding:
         self, local_search, mock_embedding_service,
     ):
         await local_search.search("what is dependency injection?")
-        mock_embedding_service.embed.assert_called_once_with(
+        mock_embedding_service.embed_query.assert_called_once_with(
             "what is dependency injection?",
         )
 
@@ -151,7 +152,7 @@ class TestEmbedding:
         self, local_search, mock_graph_ops, mock_embedding_service,
     ):
         special_vec = [0.42] * 3072
-        mock_embedding_service.embed.return_value = special_vec
+        mock_embedding_service.embed_query.return_value = special_vec
 
         await local_search.search("test")
 
@@ -214,7 +215,7 @@ class TestVectorSearch:
 
         ls = LocalSearch(mock_graph_ops, mock_embedding_service)
         results = await ls.search("query")
-        # Should still return results from the other 3 indexes.
+        # Should still return results from the other 4 indexes.
         assert len(results) > 0
 
 
@@ -474,6 +475,7 @@ class TestReranking:
             "hop_distance": 0.0,
             "node_freshness": 0.0,
             "explicit_edge_bonus": 0.0,
+            "temporal_validity": 0.0,
         }
 
         ls = LocalSearch(mock_graph_ops, mock_embedding_service)
@@ -587,3 +589,125 @@ class TestEdgeCases:
         ls = LocalSearch(mock_graph_ops, mock_embedding_service)
         results = await ls.search("doomed query")
         assert results == []
+
+
+# ---------------------------------------------------------------------------
+# search_expanded
+# ---------------------------------------------------------------------------
+
+
+class TestSearchExpanded:
+    """Tests for the multi-query expansion search method."""
+
+    @pytest.mark.asyncio
+    async def test_search_expanded_single_query_delegates(
+        self, mock_graph_ops, mock_embedding_service,
+    ):
+        ls = LocalSearch(mock_graph_ops, mock_embedding_service)
+        results = await ls.search_expanded(["single query"])
+        # Should delegate to regular search
+        assert isinstance(results, list)
+
+    @pytest.mark.asyncio
+    async def test_search_expanded_multiple_merges_via_rrf(
+        self, mock_graph_ops, mock_embedding_service,
+    ):
+        mock_graph_ops.traverse.return_value = []
+        ls = LocalSearch(mock_graph_ops, mock_embedding_service)
+        results = await ls.search_expanded(["query A", "query B"], top_k=5)
+        assert isinstance(results, list)
+        assert len(results) <= 5
+
+    @pytest.mark.asyncio
+    async def test_search_expanded_empty_queries(
+        self, mock_graph_ops, mock_embedding_service,
+    ):
+        mock_graph_ops.vector_search.return_value = []
+        ls = LocalSearch(mock_graph_ops, mock_embedding_service)
+        results = await ls.search_expanded([])
+        assert results == []
+
+
+# ---------------------------------------------------------------------------
+# LLM re-ranking integration
+# ---------------------------------------------------------------------------
+
+
+class TestLLMReranking:
+    """Tests for LLM re-ranking integration in LocalSearch."""
+
+    @pytest.mark.asyncio
+    async def test_local_search_applies_llm_reranking(
+        self, mock_graph_ops, mock_embedding_service,
+    ):
+        # All candidates have similar scores (low spread)
+        mock_graph_ops.vector_search.return_value = [
+            _make_vector_result(node_id="a", score=0.80),
+            _make_vector_result(node_id="b", score=0.79),
+        ]
+        mock_graph_ops.traverse.return_value = []
+
+        llm_reranker = MagicMock()
+        llm_reranker.score.return_value = [0.3, 0.9]  # b is more relevant
+
+        ls = LocalSearch(
+            mock_graph_ops, mock_embedding_service, llm_reranker=llm_reranker,
+        )
+        with patch("agentic_memory.retrieval.local_search.settings") as ms:
+            ms.default_top_k = 10
+            ms.default_hops = 2
+            ms.min_edge_confidence = 0.5
+            ms.llm_reranking_enabled = True
+            ms.llm_reranking_spread_threshold = 0.3
+            ms.llm_reranking_weight = 0.5
+            results = await ls.search("query")
+
+        llm_reranker.score.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_local_search_skips_reranking_when_disabled(
+        self, mock_graph_ops, mock_embedding_service,
+    ):
+        mock_graph_ops.vector_search.return_value = [
+            _make_vector_result(node_id="a", score=0.80),
+        ]
+        mock_graph_ops.traverse.return_value = []
+
+        llm_reranker = MagicMock()
+        ls = LocalSearch(
+            mock_graph_ops, mock_embedding_service, llm_reranker=llm_reranker,
+        )
+        with patch("agentic_memory.retrieval.local_search.settings") as ms:
+            ms.default_top_k = 10
+            ms.default_hops = 2
+            ms.min_edge_confidence = 0.5
+            ms.llm_reranking_enabled = False
+            await ls.search("query")
+
+        llm_reranker.score.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_local_search_skips_reranking_high_spread(
+        self, mock_graph_ops, mock_embedding_service,
+    ):
+        # High spread between candidates
+        mock_graph_ops.vector_search.return_value = [
+            _make_vector_result(node_id="a", score=0.95),
+            _make_vector_result(node_id="b", score=0.10),
+        ]
+        mock_graph_ops.traverse.return_value = []
+
+        llm_reranker = MagicMock()
+        ls = LocalSearch(
+            mock_graph_ops, mock_embedding_service, llm_reranker=llm_reranker,
+        )
+        with patch("agentic_memory.retrieval.local_search.settings") as ms:
+            ms.default_top_k = 10
+            ms.default_hops = 2
+            ms.min_edge_confidence = 0.5
+            ms.llm_reranking_enabled = True
+            ms.llm_reranking_spread_threshold = 0.3  # spread > threshold
+            ms.llm_reranking_weight = 0.15
+            await ls.search("query")
+
+        llm_reranker.score.assert_not_called()

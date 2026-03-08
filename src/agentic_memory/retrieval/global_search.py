@@ -122,7 +122,7 @@ class GlobalSearch:
         )
 
         # 1. Embed the query
-        query_vector = self._embeddings.embed(query)
+        query_vector = self._embeddings.embed_query(query)
 
         # 2. Vector search on the community embedding index
         community_records = await self._graph.vector_search(

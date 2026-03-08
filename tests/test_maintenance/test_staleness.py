@@ -461,3 +461,42 @@ class TestStalenessReport:
         assert hasattr(report, "stale")
         assert hasattr(report, "details")
         assert isinstance(report.details, list)
+
+
+# ---------------------------------------------------------------------------
+# Edge invalidation on stale
+# ---------------------------------------------------------------------------
+
+
+class TestEdgeInvalidationOnStale:
+    """When a node is marked stale, its edges should be invalidated."""
+
+    async def test_mark_stale_invalidates_edges(
+        self, detector, mock_graph_ops, project_root,
+    ):
+        # _mark_stale returns a record with element ID
+        mock_graph_ops.client.execute_write.return_value = [{"id": "4:abc:123"}]
+        mock_graph_ops.invalidate_edges_for_node = AsyncMock(return_value=2)
+
+        mock_graph_ops.client.execute.return_value = [
+            _make_symbol_record(name="gone_func", file_path="src/deleted.py"),
+        ]
+
+        await detector.scan()
+
+        mock_graph_ops.invalidate_edges_for_node.assert_called_once_with("4:abc:123")
+
+    async def test_mark_stale_still_works_if_no_edges(
+        self, detector, mock_graph_ops, project_root,
+    ):
+        mock_graph_ops.client.execute_write.return_value = [{"id": "4:abc:456"}]
+        mock_graph_ops.invalidate_edges_for_node = AsyncMock(return_value=0)
+
+        mock_graph_ops.client.execute.return_value = [
+            _make_symbol_record(name="orphan_func", file_path="src/gone.py"),
+        ]
+
+        report = await detector.scan()
+
+        assert report.stale == 1
+        mock_graph_ops.invalidate_edges_for_node.assert_called_once()

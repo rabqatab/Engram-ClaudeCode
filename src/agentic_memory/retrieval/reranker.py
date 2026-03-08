@@ -28,6 +28,7 @@ _SIGNAL_KEYS = frozenset({
     "created_at",
     "source",
     "labels",
+    "valid_until",
 })
 
 # ---------------------------------------------------------------------------
@@ -38,8 +39,9 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "vector_similarity": 0.4,
     "edge_confidence": 0.2,
     "hop_distance": 0.2,
-    "node_freshness": 0.1,
+    "node_freshness": 0.05,
     "explicit_edge_bonus": 0.1,
+    "temporal_validity": 0.05,
 }
 
 
@@ -80,6 +82,7 @@ class ScoredCandidate:
     hop_distance_score: float = 0.0
     node_freshness_score: float = 0.0
     explicit_edge_bonus_score: float = 0.0
+    temporal_validity_score: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +139,11 @@ def _compute_explicit_edge_bonus(source: str | None) -> float:
     return 1.0 if source == "pipeline_b" else 0.0
 
 
+def _compute_temporal_validity(valid_until: str | None) -> float:
+    """1.0 if edge is currently valid (valid_until is None), else 0.0."""
+    return 1.0 if valid_until is None else 0.0
+
+
 # ---------------------------------------------------------------------------
 # Core scoring function
 # ---------------------------------------------------------------------------
@@ -174,11 +182,13 @@ def compute_graph_score(
     hop_dist = candidate.get("hop_distance", 0)
     created_at = candidate.get("created_at")
     source = candidate.get("source")
+    valid_until = candidate.get("valid_until")
 
     # Compute per-signal scores.
     hop_score = _compute_hop_distance_score(hop_dist)
     freshness_score = _compute_freshness_score(created_at, now=now)
     bonus_score = _compute_explicit_edge_bonus(source)
+    temporal_score = _compute_temporal_validity(valid_until)
 
     # Weighted sum.
     composite = (
@@ -187,6 +197,7 @@ def compute_graph_score(
         + w["hop_distance"] * hop_score
         + w["node_freshness"] * freshness_score
         + w["explicit_edge_bonus"] * bonus_score
+        + w.get("temporal_validity", 0.0) * temporal_score
     )
 
     # Collect remaining properties (everything that is not a known signal).
@@ -201,6 +212,7 @@ def compute_graph_score(
         hop_distance_score=hop_score,
         node_freshness_score=freshness_score,
         explicit_edge_bonus_score=bonus_score,
+        temporal_validity_score=temporal_score,
     )
 
 

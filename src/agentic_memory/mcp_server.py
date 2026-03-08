@@ -167,6 +167,33 @@ async def memory_review_suggestions(
 
 
 @mcp.tool()
+async def memory_ingest_session(
+    session_id: str,
+    messages: str,  # JSON-encoded list of {role, content}
+    project: str | None = None,
+) -> dict[str, Any]:
+    """Ingest a Claude Code session transcript into the knowledge graph.
+
+    Args:
+        session_id: Unique session identifier.
+        messages: JSON-encoded list of dicts with "role" and "content" keys.
+        project: Optional project name.
+
+    Returns:
+        Dict with counts: turns_created, entities_extracted, edges_created.
+    """
+    try:
+        parsed = json.loads(messages)
+        result = await _get_mg().ingest_session(session_id, parsed, project)
+        return result
+    except json.JSONDecodeError as exc:
+        return {"error": f"Invalid JSON: {exc}"}
+    except Exception as exc:
+        logger.exception("memory_ingest_session failed")
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+@mcp.tool()
 async def memory_feedback(
     action: Literal["edge_accepted", "edge_rejected"],
     source_id: str,

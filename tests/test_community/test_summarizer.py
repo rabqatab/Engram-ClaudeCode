@@ -179,7 +179,7 @@ class TestCommunitySummarizer:
         await summarizer.summarize_all()
 
         call_args = mock_genai.models.generate_content.call_args
-        assert call_args.kwargs["model"] == "gemini-3-pro"
+        assert call_args.kwargs["model"] == "gemini-3.1-pro"
 
     async def test_mixed_node_types_content_gathered(
         self, client, community_with_mixed_types, mock_genai, mock_embedding_service

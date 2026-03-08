@@ -83,6 +83,11 @@ def mock_graph_ops() -> AsyncMock:
 def mock_llm_client() -> MagicMock:
     """A mock LLM client for relationship assessment."""
     client = MagicMock()
+    # Support caching methods
+    client.caches = MagicMock()
+    mock_cache = MagicMock()
+    mock_cache.name = "cachedContents/assessment-cache-123"
+    client.caches.create.return_value = mock_cache
     return client
 
 
@@ -618,3 +623,117 @@ class TestEdgeSuggestion:
         assert s.reason == "test reason"
         assert s.source_label == "NodeA"
         assert s.target_label == "NodeB"
+
+
+# ---------------------------------------------------------------------------
+# Caching
+# ---------------------------------------------------------------------------
+
+
+class TestCaching:
+    """Tests for explicit context caching in EdgeSuggester."""
+
+    async def test_suggest_creates_cache_for_multiple_lonely_nodes(
+        self, mock_graph_ops, mock_llm_client,
+    ):
+        """When 2+ lonely nodes with enough text, caches.create and caches.delete are called."""
+        # Build nodes with enough description text to exceed 4096 chars
+        embedding = [0.1] * 10
+        lonely1 = _make_lonely_node(
+            node_id="4:abc:0", labels=["Entity"], name="NodeA",
+            embedding=embedding, description="A" * 2500,
+        )
+        lonely2 = _make_lonely_node(
+            node_id="4:abc:1", labels=["Entity"], name="NodeB",
+            embedding=embedding, description="B" * 2500,
+        )
+        mock_graph_ops.client.execute.return_value = [lonely1, lonely2]
+        mock_graph_ops.vector_search.return_value = []  # No candidates
+
+        suggester = EdgeSuggester(mock_graph_ops, llm_client=mock_llm_client)
+        await suggester.suggest()
+
+        mock_llm_client.caches.create.assert_called_once()
+        mock_llm_client.caches.delete.assert_called_once_with(
+            name="cachedContents/assessment-cache-123",
+        )
+
+    async def test_suggest_skips_cache_for_single_lonely_node(
+        self, mock_graph_ops, mock_llm_client,
+    ):
+        """When only 1 lonely node, caches.create should not be called."""
+        embedding = [0.1] * 10
+        lonely = _make_lonely_node(
+            node_id="4:abc:0", labels=["Entity"], name="Solo",
+            embedding=embedding, description="Long description " * 500,
+        )
+        mock_graph_ops.client.execute.return_value = [lonely]
+        mock_graph_ops.vector_search.return_value = []
+
+        suggester = EdgeSuggester(mock_graph_ops, llm_client=mock_llm_client)
+        await suggester.suggest()
+
+        mock_llm_client.caches.create.assert_not_called()
+
+    async def test_suggest_falls_back_when_cache_fails(
+        self, mock_graph_ops, mock_llm_client,
+    ):
+        """When caches.create raises, uncached assessment should still work."""
+        mock_llm_client.caches.create.side_effect = RuntimeError("Cache API error")
+
+        embedding = [0.1] * 10
+        lonely1 = _make_lonely_node(
+            node_id="4:abc:0", labels=["Entity"], name="NodeA",
+            embedding=embedding, description="A" * 2500,
+        )
+        lonely2 = _make_lonely_node(
+            node_id="4:abc:1", labels=["Entity"], name="NodeB",
+            embedding=embedding, description="B" * 2500,
+        )
+        mock_graph_ops.client.execute.return_value = [lonely1, lonely2]
+
+        similar = _make_vector_result(node_id="4:abc:9", name="Candidate", score=0.95)
+        mock_graph_ops.vector_search.return_value = [similar]
+
+        # LLM still works for uncached assessment
+        mock_llm_client.models = MagicMock()
+        mock_llm_client.models.generate_content.return_value = MagicMock(
+            text='{"edge_type": "RELATED_TO", "confidence": 0.8, "reason": "Related"}'
+        )
+
+        suggester = EdgeSuggester(mock_graph_ops, llm_client=mock_llm_client)
+        suggestions = await suggester.suggest()
+
+        # Should still produce suggestions via uncached path
+        assert len(suggestions) >= 1
+        mock_llm_client.caches.delete.assert_not_called()
+
+    async def test_assess_relationship_uses_cached_content(
+        self, mock_graph_ops, mock_llm_client,
+    ):
+        """When cache_name is provided, GenerateContentConfig with cached_content should be used."""
+        embedding = [0.1] * 10
+        lonely1 = _make_lonely_node(
+            node_id="4:abc:0", labels=["Entity"], name="NodeA",
+            embedding=embedding, description="A" * 2500,
+        )
+        lonely2 = _make_lonely_node(
+            node_id="4:abc:1", labels=["Entity"], name="NodeB",
+            embedding=embedding, description="B" * 2500,
+        )
+        mock_graph_ops.client.execute.return_value = [lonely1, lonely2]
+
+        similar = _make_vector_result(node_id="4:abc:9", name="Candidate", score=0.95)
+        mock_graph_ops.vector_search.return_value = [similar]
+
+        mock_llm_client.models = MagicMock()
+        mock_llm_client.models.generate_content.return_value = MagicMock(
+            text='{"edge_type": "RELATED_TO", "confidence": 0.8, "reason": "Related"}'
+        )
+
+        suggester = EdgeSuggester(mock_graph_ops, llm_client=mock_llm_client)
+        await suggester.suggest()
+
+        # Verify cached_content was passed in the config
+        call_args = mock_llm_client.models.generate_content.call_args
+        assert call_args.kwargs["config"].cached_content == "cachedContents/assessment-cache-123"

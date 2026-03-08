@@ -1,6 +1,6 @@
 # Agentic Memory — Project Documentation
 
-**Version:** 0.5.0 (Phase 5: Interface Expansion)
+**Version:** 0.9.0 (Phase 9: Advanced Features)
 **Python:** >=3.12
 **License:** Unlicensed (private project)
 
@@ -23,6 +23,9 @@
    - 6.7 [Evaluation Harness (`src/agentic_memory/evaluation/`)](#67-evaluation-harness)
    - 6.8 [Maintenance Subsystem (`src/agentic_memory/maintenance/`)](#68-maintenance-subsystem)
    - 6.9 [MCP Server (`src/agentic_memory/mcp_server.py`)](#69-mcp-server)
+   - 6.10 [REST API (`src/agentic_memory/rest_api.py`)](#610-rest-api)
+   - 6.11 [Web Dashboard (`frontend/`)](#611-web-dashboard)
+   - 6.12 [Obsidian Plugin (`obsidian-plugin/`)](#612-obsidian-plugin)
 7. [Knowledge Graph Schema](#7-knowledge-graph-schema)
 8. [Testing](#8-testing)
 9. [Development Roadmap](#9-development-roadmap)
@@ -52,9 +55,9 @@ Phase 2 implements the **read path** — tri-mode retrieval that combines vector
 
 - **LLM Entity Extractor**: Gemini 3.1 Flash Lite extracts entities and relationships from unstructured text, complementing the deterministic parser
 - **Community Detection**: Leiden algorithm clusters graph nodes into communities, stored as `Community` nodes with `BELONGS_TO` edges
-- **Community Summarizer**: Gemini 3 Pro generates natural-language summaries for each community, with embedded vectors for semantic search
+- **Community Summarizer**: Gemini 3.1 Pro generates natural-language summaries for each community, with embedded vectors for semantic search
 - **Query Classifier**: Heuristic-based routing that classifies queries as LOCAL (specific code/file references), GLOBAL (broad/summary questions), or HYBRID (mixed signals)
-- **Graph Reranker**: 5-signal weighted scoring system that combines vector similarity, edge confidence, hop distance, freshness, and explicit edge bonuses
+- **Graph Reranker**: 6-signal weighted scoring system that combines vector similarity, edge confidence, hop distance, freshness, and explicit edge bonuses
 - **Local Search**: Multi-index vector search across 4 node types, followed by N-hop graph expansion, deduplication, and reranking
 - **Global Search**: Community-level vector search returning summaries and top member entities per community
 - **Hybrid Search**: Parallel local + global execution with Reciprocal Rank Fusion (RRF) merging and token-budget-aware context assembly
@@ -66,7 +69,7 @@ Phase 3 implements the **MS-GraphRAG pipeline and evaluation harness** — enabl
 
 - **Pipeline A (LLM-Only)**: MS-GraphRAG-style ingestion that processes all text through LLM extraction — chunk text → LLM entity/relationship extraction → entity resolution → Neo4j upsert → embed → community detection → summarization
 - **Evaluation Benchmark Runner**: Executes 5 predefined queries (specific, broad, hybrid, memory, provenance) against both pipelines with latency measurement
-- **LLM Judge**: Gemini 3 Pro rates retrieval relevance on a 1-5 scale with structured reasoning
+- **LLM Judge**: Gemini 3.1 Pro rates retrieval relevance on a 1-5 scale with structured reasoning
 - **Evaluation Reporter**: Generates markdown comparison reports with per-query tables, aggregate statistics, score distributions, Wilcoxon signed-rank test for statistical significance, and data-driven recommendations
 
 ### What Phase 4 Delivers
@@ -88,11 +91,45 @@ Phase 5 implements the **interface expansion** — MCP server and conversation i
 - **Input Validation**: Turn dicts validated for required keys with index-aware error messages
 - **Integration Test**: End-to-end workflow test exercising all API methods in realistic sequence
 
-### Planned Capabilities
+### What Phase 6 Delivers
 
-- Web UI / Obsidian integration
-- Live Neo4j integration tests for MCP server
-- Conversation-based retrieval (vector search against ConversationTurn nodes)
+Phase 6 implements **conversation-based retrieval and live integration tests**:
+
+- **Conversation Vector Indexes**: Two new vector indexes (`conversation_turn_embedding`, `conversation_embedding`) make ConversationTurn and Conversation nodes searchable
+- **Local Search Expansion**: `DEFAULT_INDEXES` now includes `conversation_turn_embedding` — conversation turns appear in local search results alongside DocChunk, Entity, Memory, and CodeSymbol nodes
+- **`requires_neo4j` Test Marker**: Auto-skip infrastructure for live-DB tests when Neo4j is unreachable (`pytest -m "not requires_neo4j"` runs all non-live tests)
+- **Live MCP Integration Tests**: 23 tests against real Neo4j with mocked embeddings — `graph_status`, `remember` + `query` round-trip, `ingest`, `feedback`, `ingest_conversation`, resource endpoints, and full conversation retrieval E2E
+
+### What Phase 7 Delivers
+
+Phase 7 implements the **REST API and web dashboard**:
+
+- **FastAPI REST API**: 10 endpoints (`/health`, `/status`, `/query`, `/ingest`, `/remember`, `/conversation`, `/suggestions`, `/feedback`, `/nodes/{id}`, `/communities/{id}`) following the same `_get_mg()` lazy-init pattern as the MCP server
+- **CORS + Error Handling**: Global exception handler (500 for server errors, 404 for not-found), CORS middleware for frontend access
+- **Next.js Web Dashboard**: React/TypeScript frontend with Tailwind CSS — graph status dashboard (auto-refresh), query interface (mode selector, scored results with clickable node links), suggestion review page (accept/reject with card removal), node and community detail pages
+- **Typed API Client**: Centralized fetch wrapper (`frontend/src/lib/api.ts`) with TypeScript interfaces matching all REST API responses
+
+### What Phase 8 Delivers
+
+Phase 8 implements the **Obsidian plugin**:
+
+- **Plugin Scaffold**: `manifest.json`, settings tab (API URL, default query mode), esbuild build pipeline
+- **API Client**: Uses Obsidian's `requestUrl` (not fetch) for proper Electron/CORS handling
+- **Query Commands**: `agentic-memory:query` (opens modal) and `agentic-memory:query-selection` (uses selected text) — results displayed with scores and properties
+- **Ingest Command**: `agentic-memory:ingest-note` sends active file to `POST /ingest`, shows Notice with stats
+- **Status Sidebar**: Custom `ItemView` with node/edge counts, connection indicator, refresh button, ribbon icon toggle
+
+### What Phase 9 Delivers
+
+Phase 9 implements **5 advanced features** inspired by competitor analysis, closing key gaps against Zep, A-MEM, QMD, and claude-mem:
+
+- **Bi-Temporal Edges**: `valid_from`/`valid_until` fields on `GraphEdge` enable time-aware graph traversal — edges can be invalidated without deletion, `traverse()` supports `as_of` queries for historical state, `StalenessDetector` auto-invalidates edges when nodes go stale, and a `temporal_validity` reranker signal (weight 0.05) penalizes expired relationships
+- **Query Expansion**: `QueryExpander` class generates LLM-powered query reformulations, `LocalSearch.search_expanded()` runs each variation through the pipeline and merges via RRF, `HybridSearch` integrates expansion when `query_expansion_enabled=True`
+- **Memory Evolution**: `EvolutionEngine` enriches existing graph nodes when new knowledge arrives — after entity ingestion (Pipeline A) or `remember()`, similar neighbors get context annotations appended and re-embedded, making the graph self-enriching over time
+- **Auto-Capture Hooks**: `SessionCapture` ingests Claude Code session transcripts as `Conversation` + `ConversationTurn` nodes with `PART_OF`/`NEXT` edges, exposed via `MemoryGraph.ingest_session()`, MCP tool `memory_ingest_session`, and REST endpoint `POST /session`
+- **LLM Re-ranking**: `LLMReranker` adds optional LLM relevance scoring after the signal-based reranker — `should_rerank()` gates activation on score spread, `apply_llm_scores()` blends LLM scores with existing composite scores using configurable weight
+
+All features default to `enabled=False` in config for zero regression risk.
 
 ---
 
@@ -113,36 +150,55 @@ Phase 5 implements the **interface expansion** — MCP server and conversation i
 │   └── graph_status() → dict                                     │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
-│                   MCP Server Layer [Phase 5]                      │
+│              Interface Layer [Phase 5/7/8]                        │
 │                                                                  │
-│   FastMCP("agentic-memory")                                      │
+│   FastMCP("agentic-memory") [Phase 5]                             │
 │   ├── 6 Tools: query, ingest, remember, status, suggestions, fb  │
 │   └── 3 Resources: graph/stats, communities/{id}, nodes/{id}     │
+│                                                                  │
+│   FastAPI REST API [Phase 7]                                      │
+│   ├── 10 Endpoints: health, status, query, ingest, remember,     │
+│   │   conversation, suggestions, feedback, nodes/{id},            │
+│   │   communities/{id}                                            │
+│   ├── CORS middleware, global exception handler                   │
+│   └── Pydantic request/response models                           │
+│                                                                  │
+│   Next.js Web Dashboard [Phase 7]                                 │
+│   ├── Dashboard (auto-refresh), Query, Suggestions pages          │
+│   └── Node + Community detail pages with clickable links          │
+│                                                                  │
+│   Obsidian Plugin [Phase 8]                                       │
+│   ├── Query modal, ingest note, status sidebar                    │
+│   └── Uses Obsidian requestUrl → REST API                         │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                     Evaluation Layer [Phase 3]                    │
 │                                                                  │
 │   BenchmarkRunner ─── 5 predefined queries, latency measurement  │
-│   LLMJudge ────────── Gemini 3 Pro relevance scoring (1-5)       │
+│   LLMJudge ────────── Gemini 3.1 Pro relevance scoring (1-5)       │
 │   Reporter ────────── markdown comparison with Wilcoxon test     │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                   Maintenance Layer [Phase 4]                     │
 │                                                                  │
-│   StalenessDetector ── file existence checks, regex relocation   │
-│   EdgeSuggester ────── lonely node discovery + LLM assessment    │
+│   StalenessDetector ── file existence + edge invalidation        │
+│   EdgeSuggester ────── lonely node discovery + cached LLM assess │
 │   FeedbackRecorder ─── accept/reject → Feedback nodes            │
 │   RejectionFilter ──── bidirectional pair filtering              │
 │   ConsolidationEngine─ union-find merge, orphan prune, rebuild   │
+│   EvolutionEngine ──── neighbor enrichment on new knowledge [P9] │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                     Retrieval Pipeline Layer                      │
 │                                                                  │
 │   QueryClassifier ─── heuristic routing (LOCAL/GLOBAL/HYBRID)    │
 │                                                                  │
+│   QueryExpander ───── LLM query reformulation [Phase 9]         │
+│                                                                  │
 │   ┌─ LocalSearch ───────────────────────────────────────┐        │
 │   │  embed → multi-index vector search → graph expand   │        │
-│   │  → deduplicate → rerank (5-signal weighted scoring) │        │
+│   │  → deduplicate → rerank (6-signal weighted scoring) │        │
+│   │  → optional LLM re-ranking [Phase 9]                │        │
 │   └─────────────────────────────────────────────────────┘        │
 │                                                                  │
 │   ┌─ GlobalSearch ──────────────────────────────────────┐        │
@@ -150,21 +206,22 @@ Phase 5 implements the **interface expansion** — MCP server and conversation i
 │   └─────────────────────────────────────────────────────┘        │
 │                                                                  │
 │   ┌─ HybridSearch ──────────────────────────────────────┐        │
-│   │  local ∥ global → RRF fusion → token budget assembly│        │
+│   │  optional query expansion → local ∥ global → RRF    │        │
+│   │  → token budget assembly                            │        │
 │   └─────────────────────────────────────────────────────┘        │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                  Community Detection Layer                        │
 │                                                                  │
 │   CommunityDetector ─── Leiden algorithm via igraph              │
-│   CommunitySummarizer ── Gemini 3 Pro summary generation         │
+│   CommunitySummarizer ── Gemini 3.1 Pro summary generation         │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
 │                   Ingestion Pipeline Layer                        │
 │                                                                  │
 │   PipelineA (LLM-Only) [Phase 3]                                 │
 │   ├── chunk_text() ────── fixed-size chunking with overlap       │
-│   ├── LLMExtractor ────── Gemini entity/relationship extraction  │
+│   ├── LLMExtractor ────── Gemini extraction + explicit caching   │
 │   ├── resolve_entities()─ case-insensitive name dedup            │
 │   └── EmbeddingService ── Gemini vector generation               │
 │                                                                  │
@@ -242,6 +299,7 @@ agentic-memory/
 │       ├── config.py                       # Settings class (pydantic-settings)
 │       ├── api.py                          # MemoryGraph public API + QueryResult
 │       ├── mcp_server.py                   # FastMCP server wrapping MemoryGraph [Phase 5]
+│       ├── rest_api.py                     # FastAPI REST API wrapping MemoryGraph [Phase 7]
 │       │
 │       ├── models/                         # Pydantic data models
 │       │   ├── __init__.py                 # Re-exports all models
@@ -256,6 +314,7 @@ agentic-memory/
 │       │
 │       ├── ingestion/                      # Document ingestion pipelines
 │       │   ├── __init__.py                 # Package docstring
+│       │   ├── session_capture.py          # Session transcript ingestion [Phase 9]
 │       │   ├── structured_parser.py        # Markdown → nodes + edges (deterministic)
 │       │   ├── embeddings.py               # Gemini embedding generation
 │       │   ├── pipeline_b.py               # Structure-First pipeline orchestrator
@@ -265,34 +324,69 @@ agentic-memory/
 │       ├── community/                      # Community detection & summarization [Phase 2]
 │       │   ├── __init__.py                 # Package docstring
 │       │   ├── detection.py                # Leiden algorithm via igraph + leidenalg
-│       │   └── summarizer.py               # Gemini 3 Pro community summarization
+│       │   └── summarizer.py               # Gemini 3.1 Pro community summarization
 │       │
-│       ├── retrieval/                      # Tri-mode retrieval engine [Phase 2]
+│       ├── retrieval/                      # Tri-mode retrieval engine [Phase 2/9]
 │       │   ├── __init__.py                 # Package docstring
 │       │   ├── classifier.py               # Query routing: LOCAL / GLOBAL / HYBRID
-│       │   ├── reranker.py                 # 5-signal weighted graph-aware reranker
-│       │   ├── local_search.py             # Vector search + graph expansion + reranking
+│       │   ├── reranker.py                 # 6-signal weighted graph-aware reranker
+│       │   ├── local_search.py             # Vector search + graph expansion + reranking + LLM rerank
 │       │   ├── global_search.py            # Community summary search + member lookup
-│       │   └── hybrid_search.py            # Parallel local+global with RRF fusion
+│       │   ├── hybrid_search.py            # Parallel local+global with RRF fusion + query expansion
+│       │   ├── query_expander.py           # LLM query reformulation [Phase 9]
+│       │   └── llm_reranker.py             # LLM relevance re-ranking [Phase 9]
 │       │
 │       ├── evaluation/                     # A/B evaluation harness [Phase 3]
 │       │   ├── __init__.py                 # Package exports
 │       │   ├── benchmark.py                # Benchmark runner with predefined queries
-│       │   ├── judge.py                    # LLM-as-judge (Gemini 3 Pro) relevance scoring
+│       │   ├── judge.py                    # LLM-as-judge (Gemini 3.1 Pro) relevance scoring
 │       │   └── reporter.py                 # Markdown comparison report generator
 │       │
-│       └── maintenance/                    # Graph maintenance subsystem [Phase 4]
+│       └── maintenance/                    # Graph maintenance subsystem [Phase 4/9]
 │           ├── __init__.py                 # Re-exports all maintenance components
-│           ├── staleness.py                # CodeSymbol file existence + relocation
+│           ├── staleness.py                # CodeSymbol file existence + relocation + edge invalidation
 │           ├── edge_suggester.py           # Lonely node discovery + LLM proposals
 │           ├── feedback.py                 # FeedbackRecorder + RejectionFilter
-│           └── consolidation.py            # Duplicate merge, orphan prune, rebuild
+│           ├── consolidation.py            # Duplicate merge, orphan prune, rebuild
+│           └── evolution.py                # Memory evolution: neighbor enrichment [Phase 9]
+│
+├── frontend/                              # Next.js Web Dashboard [Phase 7]
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── next.config.js
+│   ├── tailwind.config.ts
+│   └── src/
+│       ├── lib/api.ts                     # Typed API client for REST endpoints
+│       ├── components/Sidebar.tsx          # Navigation sidebar
+│       └── app/
+│           ├── layout.tsx                 # Root layout with sidebar
+│           ├── page.tsx                   # Redirect to /dashboard
+│           ├── dashboard/page.tsx         # Graph status dashboard
+│           ├── query/page.tsx             # Query interface
+│           ├── suggestions/page.tsx       # Suggestion review page
+│           ├── nodes/[nodeId]/page.tsx    # Node detail page
+│           └── communities/[communityId]/page.tsx  # Community detail page
+│
+├── obsidian-plugin/                       # Obsidian Plugin [Phase 8]
+│   ├── manifest.json
+│   ├── package.json
+│   ├── esbuild.config.mjs
+│   ├── styles.css
+│   └── src/
+│       ├── main.ts                        # Plugin entry point
+│       ├── settings.ts                    # Settings tab (API URL, default mode)
+│       ├── api-client.ts                  # API client using Obsidian requestUrl
+│       ├── query-modal.ts                 # Query modal + selection command
+│       ├── ingest.ts                      # Ingest current note command
+│       └── status-view.ts                 # Status sidebar view
 │
 └── tests/
-    ├── conftest.py                         # Shared fixtures (Neo4j connection, clean_db)
+    ├── conftest.py                         # Shared fixtures (Neo4j, clean_db, requires_neo4j marker)
     ├── test_models.py                      # Node + edge model tests (13 tests)
     ├── test_api.py                         # MemoryGraph API tests (45 tests)
     ├── test_mcp_server.py                  # MCP server tool + resource tests (30 tests) [Phase 5]
+    ├── test_mcp_live.py                    # Live MCP integration tests (23 tests) [Phase 6]
+    ├── test_rest_api.py                    # REST API endpoint tests (21 tests) [Phase 7]
     ├── test_integration.py                 # End-to-end API workflow test (11 tests) [Phase 5]
     │
     ├── fixtures/
@@ -317,13 +411,14 @@ agentic-memory/
     │   ├── test_detection.py               # Leiden detection tests (8 tests)
     │   └── test_summarizer.py              # Summarizer tests (11 tests)
     │
-    ├── test_retrieval/                     # Retrieval pipeline tests [Phase 2]
+    ├── test_retrieval/                     # Retrieval pipeline tests [Phase 2/6]
     │   ├── __init__.py
     │   ├── test_classifier.py              # Query classifier tests (38 tests)
     │   ├── test_reranker.py                # Reranker tests (35 tests)
     │   ├── test_local_search.py            # Local search pipeline tests (26 tests)
     │   ├── test_global_search.py           # Global search pipeline tests (26 tests)
-    │   └── test_hybrid_search.py           # Hybrid search + RRF tests (43 tests)
+    │   ├── test_hybrid_search.py           # Hybrid search + RRF tests (43 tests)
+    │   └── test_conversation_retrieval.py  # Conversation retrieval tests (7 tests) [Phase 6]
     │
     ├── test_evaluation/                    # Evaluation harness tests [Phase 3]
     │   ├── __init__.py
@@ -343,23 +438,25 @@ agentic-memory/
 
 | Subdirectory | Purpose | Files | Key Exports |
 |---|---|---|---|
-| `src/agentic_memory/` | Package root | 4 | `__version__`, `Settings`, `MemoryGraph`, `QueryResult`, `mcp` (FastMCP server) |
+| `src/agentic_memory/` | Package root | 5 | `__version__`, `Settings`, `MemoryGraph`, `QueryResult`, `mcp` (FastMCP server), `rest_api` (FastAPI app) |
 | `src/agentic_memory/models/` | Pydantic data models for all graph entities | 3 | `NodeBase`, `CodeSymbol`, `DocChunk`, `Entity`, `Memory`, `Community`, `Conversation`, `ConversationTurn`, `Feedback`, `EdgeType`, `GraphEdge` |
 | `src/agentic_memory/graph/` | Neo4j database abstraction layer | 4 | `GraphClient`, `setup_schema`, `GraphOperations` |
-| `src/agentic_memory/ingestion/` | Document parsing, LLM extraction, ingestion pipelines | 6 | `parse_structured_doc`, `parse_markdown_sections`, `EmbeddingService`, `PipelineB`, `PipelineA`, `LLMExtractor`, `ExtractedData` |
+| `src/agentic_memory/ingestion/` | Document parsing, LLM extraction, ingestion pipelines, session capture | 7 | `parse_structured_doc`, `parse_markdown_sections`, `EmbeddingService`, `PipelineB`, `PipelineA`, `LLMExtractor`, `ExtractedData`, `SessionCapture` |
 | `src/agentic_memory/community/` | Leiden community detection and LLM summarization | 3 | `CommunityDetector`, `CommunitySummarizer` |
-| `src/agentic_memory/retrieval/` | Tri-mode retrieval engine (local, global, hybrid) | 6 | `QueryMode`, `classify_query`, `ScoredCandidate`, `rerank`, `LocalSearch`, `GlobalSearch`, `CommunityResult`, `HybridSearch`, `HybridResult` |
+| `src/agentic_memory/retrieval/` | Tri-mode retrieval engine (local, global, hybrid) + query expansion + LLM re-ranking | 8 | `QueryMode`, `classify_query`, `ScoredCandidate`, `rerank`, `LocalSearch`, `GlobalSearch`, `CommunityResult`, `HybridSearch`, `HybridResult`, `QueryExpander`, `LLMReranker` |
 | `tests/` | Test root with shared fixtures | 3 | Pytest fixtures: `neo4j_uri`, `neo4j_credentials`, `neo4j_driver`, `clean_db` |
 | `tests/fixtures/` | Static test data | 1 | `sample_structured_doc.md` |
 | `tests/test_graph/` | Graph layer integration tests | 4 | 10 tests requiring live Neo4j |
 | `src/agentic_memory/evaluation/` | A/B evaluation harness | 4 | `BenchmarkRunner`, `BenchmarkResult`, `BENCHMARK_QUERIES`, `LLMJudge`, `JudgeResult`, `JUDGE_PROMPT`, `Reporter`, `EvalResult`, `ComparisonReport` |
-| `tests/test_ingestion/` | Ingestion pipeline tests | 6 | 89 tests (85 unit, 2 mocked, 2 integration) |
+| `tests/test_ingestion/` | Ingestion pipeline tests | 6 | 100 tests (96 unit, 2 mocked, 2 integration) |
 | `tests/test_community/` | Community detection and summarizer tests | 3 | 19 tests (8 integration, 11 mocked) |
-| `tests/test_retrieval/` | Retrieval pipeline tests | 6 | 168 tests (all unit with mocked dependencies) |
+| `tests/test_retrieval/` | Retrieval pipeline tests | 7 | 175 tests (all unit with mocked dependencies) |
 | `tests/test_evaluation/` | Evaluation harness tests | 4 | 98 tests (all unit with mocked dependencies) |
-| `src/agentic_memory/maintenance/` | Graph maintenance subsystem | 5 | `StalenessDetector`, `StalenessReport`, `EdgeSuggester`, `EdgeSuggestion`, `FeedbackRecorder`, `RejectionFilter`, `ConsolidationEngine`, `ConsolidationReport` |
-| `tests/test_maintenance/` | Maintenance subsystem tests | 5 | 85 tests (all unit with mocked dependencies) |
-| `docs/plans/` | Design documents and implementation plans | 2 | Approved design, 31-task plan |
+| `src/agentic_memory/maintenance/` | Graph maintenance subsystem + memory evolution | 6 | `StalenessDetector`, `StalenessReport`, `EdgeSuggester`, `EdgeSuggestion`, `FeedbackRecorder`, `RejectionFilter`, `ConsolidationEngine`, `ConsolidationReport`, `EvolutionEngine` |
+| `tests/test_maintenance/` | Maintenance subsystem tests | 5 | 89 tests (all unit with mocked dependencies) |
+| `frontend/` | Next.js web dashboard | 10 | Dashboard, query, suggestions, node/community detail pages, typed API client |
+| `obsidian-plugin/` | Obsidian plugin | 8 | Query modal, ingest command, status sidebar, API client, settings |
+| `docs/plans/` | Design documents and implementation plans | 2 | Approved design, 58-task plan |
 
 ---
 
@@ -444,13 +541,24 @@ All settings are managed via `src/agentic_memory/config.py` using `pydantic-sett
 | `gemini_api_key` | `AGENTIC_MEMORY_GEMINI_API_KEY` | str | `""` | Google Gemini API key |
 | `gemini_embedding_model` | `AGENTIC_MEMORY_GEMINI_EMBEDDING_MODEL` | str | `gemini-embedding-001` | Embedding model identifier |
 | `gemini_extraction_model` | `AGENTIC_MEMORY_GEMINI_EXTRACTION_MODEL` | str | `gemini-3.1-flash-lite` | LLM for entity extraction |
-| `gemini_judge_model` | `AGENTIC_MEMORY_GEMINI_JUDGE_MODEL` | str | `gemini-3-pro` | LLM for evaluation judging and community summarization |
+| `gemini_judge_model` | `AGENTIC_MEMORY_GEMINI_JUDGE_MODEL` | str | `gemini-3.1-pro` | LLM for evaluation judging and community summarization |
 | `embedding_dimensions` | `AGENTIC_MEMORY_EMBEDDING_DIMENSIONS` | int | `3072` | Vector embedding dimensionality |
 | `default_retrieval_mode` | `AGENTIC_MEMORY_DEFAULT_RETRIEVAL_MODE` | str | `hybrid` | Default query routing mode |
 | `default_top_k` | `AGENTIC_MEMORY_DEFAULT_TOP_K` | int | `10` | Number of results to return |
 | `default_hops` | `AGENTIC_MEMORY_DEFAULT_HOPS` | int | `2` | Graph traversal depth |
 | `min_edge_confidence` | `AGENTIC_MEMORY_MIN_EDGE_CONFIDENCE` | float | `0.5` | Minimum confidence for edge traversal |
 | `token_budget` | `AGENTIC_MEMORY_TOKEN_BUDGET` | int | `4000` | Max tokens in assembled context |
+| `query_expansion_enabled` | `AGENTIC_MEMORY_QUERY_EXPANSION_ENABLED` | bool | `False` | Enable LLM query expansion [Phase 9] |
+| `query_expansion_max` | `AGENTIC_MEMORY_QUERY_EXPANSION_MAX` | int | `3` | Max expansion variations per query |
+| `evolution_enabled` | `AGENTIC_MEMORY_EVOLUTION_ENABLED` | bool | `False` | Enable memory evolution [Phase 9] |
+| `evolution_max_neighbors` | `AGENTIC_MEMORY_EVOLUTION_MAX_NEIGHBORS` | int | `3` | Max neighbors to enrich per new node |
+| `evolution_similarity_threshold` | `AGENTIC_MEMORY_EVOLUTION_SIMILARITY_THRESHOLD` | float | `0.85` | Min similarity for evolution |
+| `auto_capture_enabled` | `AGENTIC_MEMORY_AUTO_CAPTURE_ENABLED` | bool | `False` | Enable auto session capture [Phase 9] |
+| `auto_capture_similarity_threshold` | `AGENTIC_MEMORY_AUTO_CAPTURE_SIMILARITY_THRESHOLD` | float | `0.8` | Session capture similarity threshold |
+| `llm_reranking_enabled` | `AGENTIC_MEMORY_LLM_RERANKING_ENABLED` | bool | `False` | Enable LLM re-ranking [Phase 9] |
+| `llm_reranking_max_candidates` | `AGENTIC_MEMORY_LLM_RERANKING_MAX_CANDIDATES` | int | `10` | Max candidates for LLM scoring |
+| `llm_reranking_weight` | `AGENTIC_MEMORY_LLM_RERANKING_WEIGHT` | float | `0.15` | LLM score blending weight |
+| `llm_reranking_spread_threshold` | `AGENTIC_MEMORY_LLM_RERANKING_SPREAD_THRESHOLD` | float | `0.3` | Score spread threshold for triggering re-rank |
 
 ---
 
@@ -584,7 +692,7 @@ class Feedback(BaseModel):
 | **Memory** | `DERIVED_FROM` | Always 1.0 |
 | **Conversation** | `PART_OF`, `NEXT`, `PRODUCED`, `DISCUSSED`, `RESULTED_IN` | Always 1.0 |
 
-##### GraphEdge — A typed, weighted relationship between two nodes
+##### GraphEdge — A typed, weighted, bi-temporal relationship between two nodes
 
 ```python
 class GraphEdge(BaseModel):
@@ -595,10 +703,13 @@ class GraphEdge(BaseModel):
     source: str = "pipeline_b"             # Which pipeline created this
     relation: Optional[str] = None          # Sub-type for RELATED_TO (e.g., "uses")
     created_at: datetime
+    valid_from: datetime                    # When this relationship became valid [Phase 9]
+    valid_until: Optional[datetime] = None  # When invalidated (None = currently valid) [Phase 9]
 
     def to_neo4j_properties(self) -> dict:
         """Returns edge metadata for Neo4j.
-        Excludes structural fields (source_id, target_id, edge_type)."""
+        Excludes structural fields (source_id, target_id, edge_type).
+        Always includes valid_from; only includes valid_until when not None."""
 ```
 
 ---
@@ -625,7 +736,7 @@ class GraphClient:
 - `execute_write()` uses explicit write transactions with automatic retry on transient errors
 - All methods assert `connect()` has been called
 
-#### `schema.py` — Graph Schema Setup (73 lines)
+#### `schema.py` — Graph Schema Setup (85 lines)
 
 ```python
 async def setup_schema(client: GraphClient) -> None
@@ -645,7 +756,7 @@ Creates the following (all idempotent via `IF NOT EXISTS`):
 | `conversation_unique` | Conversation | `session_id` |
 | `turn_unique` | ConversationTurn | `turn_id` |
 
-**5 Vector Indexes** (cosine similarity, 3072 dimensions):
+**7 Vector Indexes** (cosine similarity, 3072 dimensions):
 
 | Index Name | Label | Property |
 |---|---|---|
@@ -654,6 +765,8 @@ Creates the following (all idempotent via `IF NOT EXISTS`):
 | `memory_embedding` | Memory | embedding |
 | `community_embedding` | Community | embedding |
 | `code_symbol_embedding` | CodeSymbol | embedding |
+| `conversation_turn_embedding` | ConversationTurn | embedding |
+| `conversation_embedding` | Conversation | embedding |
 
 #### `operations.py` — Graph CRUD Operations (100 lines)
 
@@ -663,8 +776,10 @@ class GraphOperations:
     async def upsert_node(self, label: str, node: NodeBase | Any) -> str
     async def create_edge(self, edge: GraphEdge) -> None
     async def get_node(self, node_id: str) -> dict | None
-    async def traverse(self, start_id: str, max_hops: int = 2, min_confidence: float = 0.0) -> list[dict]
+    async def traverse(self, start_id: str, max_hops: int = 2, min_confidence: float = 0.0, as_of: datetime | None = None) -> list[dict]
     async def vector_search(self, index_name: str, query_vector: list[float], top_k: int = 10) -> list[dict]
+    async def invalidate_edge(self, source_id: str, target_id: str, edge_type: str) -> bool        # [Phase 9]
+    async def invalidate_edges_for_node(self, node_id: str) -> int                                  # [Phase 9]
 ```
 
 **`LABEL_KEYS` constant** — Maps each node label to its unique key fields for MERGE operations:
@@ -684,7 +799,11 @@ LABEL_KEYS = {
 
 **`upsert_node()`**: Generates a Cypher `MERGE` clause using the label's key fields, then `SET n += $props` to update all properties. Returns the Neo4j `elementId`.
 
-**`traverse()`**: Variable-length path traversal (`*1..{max_hops}`) with confidence filtering. Returns distinct neighbors sorted by shortest path distance.
+**`traverse()`**: Variable-length path traversal (`*1..{max_hops}`) with confidence and temporal filtering. When `as_of` is provided, only edges valid at that timestamp are traversed; when `None` (default), only currently-valid edges (where `valid_until IS NULL`) are included. Returns distinct neighbors sorted by shortest path distance.
+
+**`invalidate_edge()`** [Phase 9]: Sets `valid_until=now()` on a specific edge. Returns `True` if an edge was invalidated.
+
+**`invalidate_edges_for_node()`** [Phase 9]: Invalidates all currently-valid edges touching a given node. Returns the count of edges invalidated.
 
 **`vector_search()`**: Calls Neo4j's built-in `db.index.vector.queryNodes()` procedure against a named vector index.
 
@@ -768,13 +887,19 @@ Related:
 ```python
 class EmbeddingService:
     def __init__(self, api_key: str | None = None)
-    def embed(self, text: str) -> list[float]
-    def embed_batch(self, texts: list[str]) -> list[list[float]]
+    def embed(self, text: str, *, task_type: str = "RETRIEVAL_DOCUMENT") -> list[float]
+    def embed_batch(self, texts: list[str], *, task_type: str = "RETRIEVAL_DOCUMENT") -> list[list[float]]
+    def embed_query(self, text: str) -> list[float]
 ```
 
 Wraps the `google-genai` SDK to generate vector embeddings. Uses the Matryoshka Representation Learning (MRL) model `gemini-embedding-001` which outputs 3072-dimensional vectors (truncatable to 768 or 1536 without quality loss).
 
-Both methods pass `output_dimensionality` from `settings.embedding_dimensions` to control vector size.
+All methods pass `output_dimensionality` from `settings.embedding_dimensions` and a `task_type` to Gemini's `embed_content` API. The `task_type` parameter optimizes embeddings for the intended use:
+
+- **`RETRIEVAL_DOCUMENT`** (default) — used by ingestion pipelines, community summarizer, `remember()`, and `ingest_conversation()` to index content
+- **`RETRIEVAL_QUERY`** — used by `embed_query()`, called by `LocalSearch` and `GlobalSearch` when embedding search queries
+
+This asymmetric embedding (document vs. query) improves retrieval accuracy by letting Gemini optimize each vector for its role in the search process.
 
 #### `pipeline_b.py` — Structure-First Pipeline Orchestrator (76 lines)
 
@@ -816,9 +941,9 @@ parse_structured_doc() ──▶ list of {DocChunk, CodeSymbol, Edge} descriptor
 
 Cross-document references (e.g., `auth-bugs.md#refresh-failure` when only `auth.md` was ingested) are silently skipped. They will be resolved when the referenced document is ingested later.
 
-#### `llm_extractor.py` — LLM Entity Extraction (184 lines) [Phase 2]
+#### `llm_extractor.py` — LLM Entity Extraction (232 lines) [Phase 2]
 
-Extracts entities and relationships from unstructured text using Gemini 3.1 Flash Lite. This complements the deterministic structured parser — the parser handles linking-guide-compliant documents, while the LLM extractor handles free-form text.
+Extracts entities and relationships from unstructured text using Gemini 3.1 Flash Lite. This complements the deterministic structured parser — the parser handles linking-guide-compliant documents, while the LLM extractor handles free-form text. Supports **explicit context caching** for multi-chunk document extraction, reducing costs by 75-90% on cached tokens.
 
 ```python
 @dataclass
@@ -829,7 +954,20 @@ class ExtractedData:
 class LLMExtractor:
     def __init__(self, api_key: str | None = None)
     def extract(self, text: str) -> ExtractedData
+    def create_document_cache(self, document_text: str, *, ttl: str = "300s") -> str | None
+    def extract_with_cache(self, chunk: str, cache_name: str) -> ExtractedData
+    def delete_cache(self, cache_name: str) -> None
 ```
+
+**Context Caching:**
+
+| Method | Purpose |
+|---|---|
+| `create_document_cache()` | Caches `EXTRACTION_PROMPT` + full document text via `client.caches.create()`. Returns cache name or `None` if document < 4096 chars or API fails |
+| `extract_with_cache()` | Sends only the chunk text with `GenerateContentConfig(cached_content=cache_name)`, reusing the cached prompt + document context |
+| `delete_cache()` | Deletes the explicit cache via `client.caches.delete()`. Silently handles expiry/failure |
+
+Cache lifecycle: create before chunk loop → use per chunk → delete in `finally` block. TTL defaults to 300s (5 min).
 
 **Extraction Prompt:**
 
@@ -859,9 +997,9 @@ The prompt instructs Gemini to extract entities (people, technologies, concepts,
 
 All extracted entities carry `source="llm_extractor"` and all edges carry `source="llm_extractor"` to distinguish them from Pipeline B's explicit extractions.
 
-#### `pipeline_a.py` — LLM-Only (MS-GraphRAG) Pipeline (260 lines) [Phase 3]
+#### `pipeline_a.py` — LLM-Only (MS-GraphRAG) Pipeline (275 lines) [Phase 3]
 
-Processes all content through LLM extraction, following the MS-GraphRAG approach. This contrasts with Pipeline B which uses a deterministic parser for structured documents.
+Processes all content through LLM extraction, following the MS-GraphRAG approach. This contrasts with Pipeline B which uses a deterministic parser for structured documents. For multi-chunk documents, **explicit context caching** is used to avoid retransmitting the full document + extraction prompt with each chunk.
 
 ```python
 def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 200) -> list[str]
@@ -883,8 +1021,11 @@ Input Text
      ├── 1. Chunk Text ─── fixed-size chunking (default 1000 chars, 200 overlap)
      │       Raises ValueError if overlap >= chunk_size
      │
-     ├── 2. LLM Extraction ─── LLMExtractor.extract() per chunk
-     │       Returns entities + edges per chunk
+     ├── 2. LLM Extraction ─── cache-aware extraction per chunk
+     │       ├── Multi-chunk: create_document_cache() → extract_with_cache()
+     │       ├── Single-chunk: extract() (no caching overhead)
+     │       ├── Cache failure: transparent fallback to uncached extract()
+     │       └── try/finally ensures cache cleanup via delete_cache()
      │
      ├── 3. Entity Resolution ─── case-insensitive name dedup
      │       ├── Descriptions concatenated (space-separated)
@@ -921,6 +1062,7 @@ Input Text
 - **Single-pass upsert**: Entities are embedded and upserted in one pass (steps 4+5 merged) to avoid the performance cost of double-upserting
 - **Edge remapping**: Edges reference entity names; after resolution, names are remapped to Neo4j element IDs before edge creation
 - **Missing entity edges skipped**: If an edge references an entity not in the resolved set, it is silently skipped with a debug log
+- **Explicit context caching**: For multi-chunk documents (`len(chunks) > 1`), a Gemini explicit cache is created with the full document + extraction prompt. Each chunk extraction then only sends the chunk text, reusing the cached prefix. Cache is cleaned up in a `finally` block. Single-chunk documents skip caching entirely. If cache creation fails (document too small or API error), the pipeline transparently falls back to uncached `extract()` calls
 
 ---
 
@@ -928,7 +1070,7 @@ Input Text
 
 **Directory:** `src/agentic_memory/community/` [Phase 2]
 
-This subdirectory clusters the knowledge graph into communities using the Leiden algorithm and generates human-readable summaries for each community via Gemini 3 Pro. Community summaries are the foundation of the global search retrieval mode.
+This subdirectory clusters the knowledge graph into communities using the Leiden algorithm and generates human-readable summaries for each community via Gemini 3.1 Pro. Community summaries are the foundation of the global search retrieval mode.
 
 #### `detection.py` — Leiden Community Detection (156 lines)
 
@@ -992,7 +1134,7 @@ For each Community node:
      │       ├── Memory: "Memory: {key} - {content}"
      │       └── Other: "{name} - {description}"
      │
-     ├── 2. Generate summary via Gemini 3 Pro (2-4 sentences)
+     ├── 2. Generate summary via Gemini 3.1 Pro (2-4 sentences)
      │
      ├── 3. Embed the summary via EmbeddingService
      │
@@ -1049,7 +1191,7 @@ LLM fallback for ambiguous queries is intentionally deferred — heuristics prov
 
 #### `reranker.py` — Graph-Aware Reranking (237 lines)
 
-After graph expansion produces candidate nodes, the reranker re-scores each using a 5-signal weighted formula.
+After graph expansion produces candidate nodes, the reranker re-scores each using a 6-signal weighted formula.
 
 ```python
 @dataclass
@@ -1062,6 +1204,7 @@ class ScoredCandidate:
     hop_distance_score: float             # Transformed: 1/(1+hops)
     node_freshness_score: float           # Transformed: 1/(1+days_old)
     explicit_edge_bonus_score: float      # 1.0 if pipeline_b, else 0.0
+    temporal_validity_score: float        # 1.0 if valid_until is None, else 0.0 [Phase 9]
 
 def compute_graph_score(candidate: dict, weights: dict | None = None, now: datetime | None = None) -> ScoredCandidate
 def rerank(candidates: list[dict], weights: dict | None = None, now: datetime | None = None) -> list[ScoredCandidate]
@@ -1074,33 +1217,38 @@ def rerank(candidates: list[dict], weights: dict | None = None, now: datetime | 
 | `vector_similarity` | 0.4 | Raw cosine similarity score | Primary relevance signal |
 | `edge_confidence` | 0.2 | Raw confidence from edge metadata | Explicit relationships more reliable |
 | `hop_distance` | 0.2 | `1.0 / (1.0 + max(0, hops))` | Closer nodes more relevant |
-| `node_freshness` | 0.1 | `1.0 / (1.0 + days_old)` | Recent knowledge preferred |
+| `node_freshness` | 0.05 | `1.0 / (1.0 + days_old)` | Recent knowledge preferred |
 | `explicit_edge_bonus` | 0.1 | `1.0` if source is `pipeline_b` | Reward structure-first edges |
+| `temporal_validity` | 0.05 | `1.0` if `valid_until` is None, else `0.0` | Penalize expired edges [Phase 9] |
 
 **Signal Key Filtering:** A module-level `_SIGNAL_KEYS` frozenset defines which candidate dict keys are scoring signals vs. node properties. Keys not in this set are passed through as `ScoredCandidate.properties`.
 
-#### `local_search.py` — Local (Specific) Search (257 lines)
+#### `local_search.py` — Local (Specific) Search (258 lines)
 
-Local search is the retrieval mode for specific queries about code symbols, files, or targeted concepts.
+Local search is the retrieval mode for specific queries about code symbols, files, or targeted concepts. Since Phase 6, it also searches ConversationTurn nodes.
 
 ```python
 class LocalSearch:
-    def __init__(self, graph_ops: GraphOperations, embedding_service: EmbeddingService, indexes: list[str] | None = None)
-    async def search(self, query: str, top_k: int | None = None, hops: int | None = None, min_confidence: float | None = None, weights: dict[str, float] | None = None) -> list[ScoredCandidate]
+    def __init__(self, graph_ops: GraphOperations, embedding_service: EmbeddingService,
+                 indexes: list[str] | None = None, llm_reranker: LLMReranker | None = None)
+    async def search(self, query: str, top_k: int | None = None, hops: int | None = None,
+                     min_confidence: float | None = None, weights: dict[str, float] | None = None) -> list[ScoredCandidate]
+    async def search_expanded(self, queries: list[str], ...) -> list[ScoredCandidate]  # [Phase 9]
 ```
 
-**6-Step Pipeline:**
+**7-Step Pipeline:**
 
 ```
 Query Text
      │
      ├── 1. Embed ─── EmbeddingService.embed(query)
      │
-     ├── 2. Multi-Index Vector Search ─── 4 indexes, top_k×3 per index
+     ├── 2. Multi-Index Vector Search ─── 5 indexes, top_k×3 per index
      │   ├── doc_chunk_embedding
      │   ├── entity_embedding
      │   ├── memory_embedding
-     │   └── code_symbol_embedding
+     │   ├── code_symbol_embedding
+     │   └── conversation_turn_embedding
      │   (concurrent via asyncio.gather, failed indexes skipped)
      │
      ├── 3. Graph Expansion ─── traverse N hops from each unique candidate
@@ -1113,8 +1261,14 @@ Query Text
      │
      ├── 5. Rerank ─── compute_graph_score() for each, sort DESC
      │
+     ├── 5b. Optional LLM Re-ranking [Phase 9]
+     │   └── If LLMReranker set, enabled, and score spread < threshold:
+     │       score → blend with LLM relevance scores
+     │
      └── 6. Truncate ─── return top_k results
 ```
+
+**`search_expanded()`** [Phase 9]: Runs `search()` for each query in the list, merges all results via Reciprocal Rank Fusion. Single-query lists delegate directly to `search()`. Used by `HybridSearch` when query expansion is enabled.
 
 #### `global_search.py` — Global (Broad) Search (222 lines)
 
@@ -1166,7 +1320,8 @@ class HybridResult:
     total_tokens: int                           # Estimated total tokens used
 
 class HybridSearch:
-    def __init__(self, local_search: LocalSearch, global_search: GlobalSearch)
+    def __init__(self, local_search: LocalSearch, global_search: GlobalSearch,
+                 query_expander: QueryExpander | None = None)  # [Phase 9]
     async def search(self, query: str, top_k: int | None = None, top_communities: int = 3, token_budget: int | None = None) -> HybridResult
 ```
 
@@ -1234,11 +1389,15 @@ class MemoryGraph:
     async def ingest_document(self, filepath: str) -> dict[str, int]
     async def remember(self, content: str, key: str, scope="project", project=None) -> str
     async def query(self, query_text: str, mode: str | None = None) -> QueryResult
+    async def ingest_conversation(self, session_id: str, turns: list, project=None, summary=None) -> dict[str, int]
 
     # Maintenance methods [Phase 4]
     async def run_maintenance(self, project_root=None, include_staleness=True, include_suggestions=True, include_consolidation=True) -> dict[str, Any]
     async def review_suggestions(self, max_age_days=7, min_edges=2) -> list[dict[str, Any]]
     async def feedback(self, action: str, source_id: str, target_id: str, reason=None) -> str
+
+    # Session capture [Phase 9]
+    async def ingest_session(self, session_id: str, messages: list[dict[str, str]], project=None) -> dict[str, int]
 ```
 
 **Lifecycle:**
@@ -1473,7 +1632,7 @@ scan()
  └── Return StalenessReport
 ```
 
-#### `edge_suggester.py` — Edge Suggester (234 lines)
+#### `edge_suggester.py` — Edge Suggester (295 lines)
 
 ```python
 @dataclass
@@ -1497,15 +1656,23 @@ class EdgeSuggester:
 suggest()
  ├── Find "lonely" nodes: created recently, few edges
  │   └── Parameterized Cypher with $age_duration, $min_edges
- ├── For each lonely node:
+ ├── Create assessment cache (if 2+ lonely nodes with >= 4096 chars context)
+ │   └── Caches system prompt + all lonely node descriptions
+ ├── For each lonely node (in try/finally for cache cleanup):
  │   ├── Vector similarity search via _LABEL_INDEX_MAP
  │   ├── Filter: score >= similarity_threshold, skip self-matches
  │   └── LLM assessment (Gemini Flash Lite):
- │       ├── Prompt: should these be connected? what type? confidence?
+ │       ├── Cached: sends only pair description with cached_content config
+ │       ├── Uncached: sends full _ASSESSMENT_PROMPT with node props
  │       ├── JSON response parsing with graceful error handling
  │       └── Filter: confidence >= confidence_threshold
+ ├── Delete assessment cache in finally block
  └── Return list[EdgeSuggestion] (never auto-applies edges)
 ```
+
+**Context Caching:**
+
+When multiple lonely nodes are found, `_create_assessment_cache()` caches the assessment system prompt + all node descriptions. Each `_assess_relationship()` call then only sends the specific pair, reducing token costs. Falls back to uncached assessment if cache creation fails (context too small or API error).
 
 #### `feedback.py` — Feedback Recording & Learning (116 lines)
 
@@ -1573,7 +1740,7 @@ Exposes the full `MemoryGraph` API over the Model Context Protocol using FastMCP
 - **Type-safe parameters**: `Literal` types on `mode` and `action` parameters for schema validation
 - **Error isolation**: Every tool/resource wraps logic in try/except, returning `{"error": ...}` on failure
 
-#### Tools (6)
+#### Tools (7)
 
 | Tool | Parameters | Returns |
 |---|---|---|
@@ -1583,6 +1750,7 @@ Exposes the full `MemoryGraph` API over the Model Context Protocol using FastMCP
 | `memory_graph_status` | (none) | Node/edge counts by label/type |
 | `memory_review_suggestions` | `max_age_days`, `min_edges` | Filtered suggestion list |
 | `memory_feedback` | `action` (accepted/rejected), `source_id`, `target_id`, `reason` | `feedback_node_id` |
+| `memory_ingest_session` | `session_id`, `messages` (JSON), `project` | Session ingestion stats [Phase 9] |
 
 #### Resources (3)
 
@@ -1591,6 +1759,90 @@ Exposes the full `MemoryGraph` API over the Model Context Protocol using FastMCP
 | `memory://graph/stats` | Graph statistics as JSON |
 | `memory://communities/{community_id}` | Community details + member list |
 | `memory://nodes/{node_id}` | Node properties + relationships (embeddings sanitized) |
+
+### 6.10 REST API
+
+**File:** `src/agentic_memory/rest_api.py` (~250 lines)
+
+Exposes the full `MemoryGraph` API as a REST API using FastAPI. Start with `uv run python -m agentic_memory.rest_api`.
+
+#### Architecture
+
+- **App factory**: `create_app()` returns a configured FastAPI instance
+- **Lazy initialization**: Same `_get_mg()` pattern as MCP server
+- **Lifespan management**: `@asynccontextmanager` handles `connect()` on startup, `close()` on shutdown
+- **CORS middleware**: Allows all origins for frontend development
+- **Pydantic models**: Request and response models for type-safe validation
+- **Global exception handler**: Returns 500 with error details for unhandled exceptions
+
+#### Endpoints (11)
+
+| Method | Path | Request Body | Returns |
+|---|---|---|---|
+| `GET` | `/health` | — | `{"status": "ok"}` |
+| `GET` | `/status` | — | `GraphStatusResponse` (node/edge counts) |
+| `POST` | `/query` | `QueryRequest` (query_text, mode) | `QueryResponse` (results, community_summaries, mode) |
+| `POST` | `/ingest` | `IngestRequest` (filepath) | Ingestion statistics |
+| `POST` | `/remember` | `RememberRequest` (content, key, scope, project) | `{"node_id": ...}` |
+| `POST` | `/conversation` | `ConversationRequest` (session_id, turns, ...) | Conversation ingestion stats |
+| `POST` | `/session` | `SessionRequest` (session_id, messages, project) | Session ingestion stats [Phase 9] |
+| `GET` | `/suggestions` | Query params: max_age_days, min_edges | `{"suggestions": [...]}` |
+| `POST` | `/feedback` | `FeedbackRequest` (action, source_id, target_id, reason) | `{"feedback_node_id": ...}` |
+| `GET` | `/nodes/{node_id}` | — | Node properties + relationships (404 if missing) |
+| `GET` | `/communities/{community_id}` | — | Community details + members (404 if missing) |
+
+### 6.11 Web Dashboard
+
+**Directory:** `frontend/` (Next.js 14+, TypeScript, Tailwind CSS)
+
+A React-based web dashboard for browsing and querying the knowledge graph. Build with `cd frontend && npm run build`.
+
+#### Architecture
+
+- **App Router**: Next.js 14+ app-router with file-system routing
+- **Typed API Client**: `src/lib/api.ts` provides typed fetch wrappers for all REST endpoints
+- **Sidebar Navigation**: Persistent sidebar with links to Dashboard, Query, and Suggestions pages
+- **Client-side rendering**: All pages use `"use client"` for interactive state management
+
+#### Pages
+
+| Route | Component | Features |
+|---|---|---|
+| `/dashboard` | `DashboardPage` | Node/edge counts, breakdown tables by label/type, auto-refresh (30s), manual refresh button |
+| `/query` | `QueryPage` | Text input, mode selector (Auto/Local/Global/Hybrid), scored results with clickable node links, community summaries |
+| `/suggestions` | `SuggestionsPage` | Edge suggestion cards with Accept/Reject buttons, card removed on feedback, source/target display |
+| `/nodes/[nodeId]` | `NodeDetailPage` | Labels, properties table, outgoing/incoming relationship lists with clickable links |
+| `/communities/[communityId]` | `CommunityDetailPage` | Summary, member count, generated_at, member list with clickable links |
+
+### 6.12 Obsidian Plugin
+
+**Directory:** `obsidian-plugin/` (TypeScript, esbuild)
+
+An Obsidian plugin for querying and ingesting notes into the knowledge graph. Build with `cd obsidian-plugin && npm run build`.
+
+#### Architecture
+
+- **Plugin class**: Extends `Plugin`, registers commands, views, and ribbon icons
+- **API client**: Uses Obsidian's `requestUrl` (not browser fetch) for proper Electron context handling
+- **Settings**: API URL and default query mode, persisted via Obsidian's `loadData`/`saveData`
+
+#### Commands
+
+| Command ID | Name | Behavior |
+|---|---|---|
+| `agentic-memory:query` | Query knowledge graph | Opens modal with text input, mode selector, results display |
+| `agentic-memory:query-selection` | Query with selected text | Editor command — pre-fills modal with selected text |
+| `agentic-memory:ingest-note` | Ingest current note | Sends active file path to `POST /ingest`, shows Notice with stats |
+| `agentic-memory:toggle-status` | Toggle status sidebar | Opens/closes the status sidebar view |
+
+#### Sidebar View
+
+`StatusView` (`ItemView` subclass) displays:
+- Connection indicator (Connected/Disconnected)
+- Total node and edge counts
+- Node breakdown by label, edge breakdown by type
+- Refresh button
+- Ribbon icon (brain) toggles the view
 
 ---
 
@@ -1616,7 +1868,9 @@ Exposes the full `MemoryGraph` API over the Model Context Protocol using FastMCP
 │  ├── entity_embedding                                       │
 │  ├── memory_embedding                                       │
 │  ├── community_embedding                                    │
-│  └── code_symbol_embedding                                  │
+│  ├── code_symbol_embedding                                  │
+│  ├── conversation_turn_embedding                            │
+│  └── conversation_embedding                                 │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -1672,39 +1926,52 @@ Community membership edges (`BELONGS_TO`) carry metadata consistent with all oth
 
 | Test File | Tests | Type | Requires Neo4j | Requires Gemini |
 |---|---|---|---|---|
-| `tests/test_models.py` | 13 | Unit | No | No |
+| `tests/test_models.py` | 17 | Unit | No | No |
 | `tests/test_graph/test_client.py` | 2 | Integration | Yes | No |
-| `tests/test_graph/test_schema.py` | 3 | Integration | Yes | No |
-| `tests/test_graph/test_operations.py` | 5 | Integration | Yes | No |
+| `tests/test_graph/test_schema.py` | 4 | Integration | Yes | No |
+| `tests/test_graph/test_operations.py` | 12 | Integration | Yes | No |
 | `tests/test_ingestion/test_structured_parser.py` | 7 | Unit | No | No |
 | `tests/test_ingestion/test_embeddings.py` | 2 | Unit (mocked) | No | No |
 | `tests/test_ingestion/test_pipeline_b.py` | 2 | Integration | Yes | No (mocked) |
-| `tests/test_ingestion/test_pipeline_a.py` | 40 | Unit (mocked) | No | No |
-| `tests/test_ingestion/test_llm_extractor.py` | 38 | Unit (mocked) | No | No |
+| `tests/test_ingestion/test_pipeline_a.py` | 46 | Unit (mocked) | No | No |
+| `tests/test_ingestion/test_llm_extractor.py` | 46 | Unit (mocked) | No | No |
 | `tests/test_community/test_detection.py` | 8 | Integration | Yes | No |
 | `tests/test_community/test_summarizer.py` | 11 | Unit (mocked) | No | No |
 | `tests/test_retrieval/test_classifier.py` | 38 | Unit | No | No |
-| `tests/test_retrieval/test_reranker.py` | 35 | Unit | No | No |
-| `tests/test_retrieval/test_local_search.py` | 26 | Unit (mocked) | No | No |
+| `tests/test_retrieval/test_reranker.py` | 38 | Unit | No | No |
+| `tests/test_retrieval/test_local_search.py` | 32 | Unit (mocked) | No | No |
 | `tests/test_retrieval/test_global_search.py` | 26 | Unit (mocked) | No | No |
-| `tests/test_retrieval/test_hybrid_search.py` | 43 | Unit (mocked) | No | No |
-| `tests/test_api.py` | 45 | Unit (mocked) | No | No |
-| `tests/test_mcp_server.py` | 30 | Unit (mocked) | No | No |
+| `tests/test_retrieval/test_hybrid_search.py` | 46 | Unit (mocked) | No | No |
+| `tests/test_retrieval/test_conversation_retrieval.py` | 7 | Unit (mocked) | No | No |
+| `tests/test_api.py` | 49 | Unit (mocked) | No | No |
+| `tests/test_mcp_server.py` | 32 | Unit (mocked) | No | No |
+| `tests/test_mcp_live.py` | 23 | Integration | Yes | No (mocked) |
+| `tests/test_rest_api.py` | 23 | Unit (mocked) | No | No |
 | `tests/test_integration.py` | 11 | Unit (mocked) | No | No |
 | `tests/test_evaluation/test_benchmark.py` | 16 | Unit (mocked) | No | No |
 | `tests/test_evaluation/test_judge.py` | 39 | Unit (mocked) | No | No |
 | `tests/test_evaluation/test_reporter.py` | 43 | Unit (mocked) | No | No |
-| `tests/test_maintenance/test_staleness.py` | 17 | Unit (mocked) | No | No |
-| `tests/test_maintenance/test_edge_suggester.py` | 25 | Unit (mocked) | No | No |
+| `tests/test_maintenance/test_staleness.py` | 19 | Unit (mocked) | No | No |
+| `tests/test_maintenance/test_edge_suggester.py` | 29 | Unit (mocked) | No | No |
 | `tests/test_maintenance/test_feedback.py` | 23 | Unit (mocked) | No | No |
 | `tests/test_maintenance/test_consolidation.py` | 20 | Unit (mocked) | No | No |
-| **Total** | **568** | | | |
+| `tests/test_maintenance/test_evolution.py` | 6 | Unit (mocked) | No | No |
+| `tests/test_retrieval/test_query_expander.py` | 5 | Unit (mocked) | No | No |
+| `tests/test_retrieval/test_llm_reranker.py` | 8 | Unit (mocked) | No | No |
+| `tests/test_ingestion/test_session_capture.py` | 5 | Unit (mocked) | No | No |
+| **Total** | **645** | | | |
 
 ### Running Tests
 
 ```bash
+# All non-live tests (no Neo4j needed)
+uv run pytest -m "not requires_neo4j" -v
+
 # All tests (requires Neo4j running)
 uv run pytest -v
+
+# Live integration tests only (requires Neo4j)
+uv run pytest -m requires_neo4j -v
 
 # Unit tests only (no Neo4j needed)
 uv run pytest tests/test_models.py tests/test_ingestion/ tests/test_retrieval/ -v
@@ -1724,23 +1991,31 @@ uv run pytest tests/test_maintenance/ -v
 # Phase 5 interface + integration tests only
 uv run pytest tests/test_mcp_server.py tests/test_integration.py -v
 
+# Phase 6 conversation retrieval + live tests only
+uv run pytest tests/test_retrieval/test_conversation_retrieval.py tests/test_mcp_live.py -v
+
+# Phase 7 REST API tests only
+uv run pytest tests/test_rest_api.py -v
+
 # Graph integration tests only
 uv run pytest tests/test_graph/ -v
 
 # With coverage
-uv run pytest --cov=agentic_memory --cov-report=term-missing
+uv run pytest -m "not requires_neo4j" --cov=agentic_memory --cov-report=term-missing
 ```
 
 ### Test Fixtures
 
-**`tests/conftest.py`** provides shared fixtures:
+**`tests/conftest.py`** provides shared fixtures and infrastructure:
 
-| Fixture | Scope | Description |
+| Fixture / Hook | Scope | Description |
 |---|---|---|
 | `neo4j_uri` | function | Returns `bolt://localhost:7687` or `AGENTIC_MEMORY_NEO4J_URI` |
 | `neo4j_credentials` | function | Returns `{user, password}` from env or defaults |
 | `neo4j_driver` | function | Creates async Neo4j driver, closes after test |
 | `clean_db` | function | Runs `MATCH (n) DETACH DELETE n` before and after each test |
+| `_neo4j_is_available()` | — | TCP socket check to `localhost:7687` (1s timeout) |
+| `pytest_collection_modifyitems` | — | Auto-skips `requires_neo4j`-marked tests when Neo4j is unreachable |
 
 **`tests/fixtures/sample_structured_doc.md`** is a minimal linking-guide-compliant document with 2 sections, used by parser and pipeline tests.
 
@@ -1752,6 +2027,9 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 - **Neo4j IS mocked** for retrieval pipeline tests — `AsyncMock` instances of `GraphOperations` and `GraphClient` enable fast, isolated unit testing of the search logic
 - The `clean_db` fixture ensures test isolation by wiping all data between tests
 - **Gemini genai client** is mocked via `patch("agentic_memory.ingestion.llm_extractor.genai")` for LLM extractor tests and `patch("agentic_memory.community.summarizer.genai")` for summarizer tests
+- **`requires_neo4j` marker**: Tests decorated with `@pytest.mark.requires_neo4j` are auto-skipped when Neo4j is unavailable. The `pytest_collection_modifyitems` hook in `conftest.py` checks TCP connectivity to `localhost:7687` at collection time
+- **REST API tests** use `httpx.AsyncClient` with a mocked `MemoryGraph` — no Neo4j or Gemini needed
+- **Live MCP tests** (`test_mcp_live.py`) run against real Neo4j with mocked embeddings for deterministic results
 
 ### Phase 2 Test Highlights
 
@@ -1760,6 +2038,7 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 | **LLM Extractor** | `TestParseResponse` (14 tests) | Malformed JSON, missing keys, code fences, confidence clamping |
 | **LLM Extractor** | `TestMapRelation` (4 tests) | All 8 relation mappings, case insensitivity, whitespace |
 | **LLM Extractor** | `TestLLMExtractor` (10 tests) | API errors, empty responses, confidence propagation, model selection |
+| **LLM Extractor Caching** | `TestLLMExtractorCaching` (8 tests) | Cache creation (success, too small, API failure), cached extraction (success, empty chunk, API failure), cache deletion (success, silent failure) |
 | **Community Detection** | 8 tests | Graph export, igraph construction, edge dedup, Leiden partitioning, MERGE writes |
 | **Community Summarizer** | 11 tests | Member gathering, node-type-specific formatting, Gemini call, embedding storage |
 | **Query Classifier** | 38 tests (parametrized) | All regex patterns, broad phrases, mixed signals, edge cases |
@@ -1776,7 +2055,7 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 
 ## 9. Development Roadmap
 
-### Current Status: Phase 5 Complete
+### Current Status: Phase 9 Complete
 
 | Phase | Status | Description |
 |---|---|---|
@@ -1785,14 +2064,18 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 | **Phase 3: MS-GraphRAG + Evaluation** | Complete | Pipeline A, evaluation harness, A/B comparison |
 | **Phase 4: Maintenance Agent** | Complete | Staleness detection, edge suggestion, feedback learning, consolidation |
 | **Phase 5: Interface Expansion** | Complete | MCP server, conversation ingestion, integration test |
+| **Phase 6: Core Retrieval + Live Tests** | Complete | Conversation vector indexes, `requires_neo4j` marker, live MCP integration tests |
+| **Phase 7: REST API + Web Dashboard** | Complete | FastAPI REST API (10 endpoints), Next.js React dashboard |
+| **Phase 8: Obsidian Plugin** | Complete | Plugin scaffold, query modal, ingest command, status sidebar |
+| **Phase 9: Advanced Features** | Complete | Bi-temporal edges, query expansion, memory evolution, auto-capture, LLM re-ranking |
 
 ### Phase 2 Tasks (Completed)
 
-- Task 11: LLM Entity Extractor (Gemini 3.1 Flash Lite) — 184 lines, 38 tests
+- Task 11: LLM Entity Extractor (Gemini 3.1 Flash Lite) — 232 lines, 46 tests (includes explicit context caching)
 - Task 12: Community Detection (Leiden algorithm) — 156 lines, 8 tests
-- Task 13: Community Summarizer (Gemini 3 Pro) — 168 lines, 11 tests
+- Task 13: Community Summarizer (Gemini 3.1 Pro) — 168 lines, 11 tests
 - Task 14: Query Classifier (LOCAL / GLOBAL / HYBRID) — 154 lines, 38 tests
-- Task 15: Graph Reranker (5-signal weighted scoring) — 237 lines, 35 tests
+- Task 15: Graph Reranker (6-signal weighted scoring) — 237 lines, 35 tests
 - Task 16: Local Search (multi-index vector + graph expansion) — 257 lines, 26 tests
 - Task 17: Global Search (community summaries) — 222 lines, 26 tests
 - Task 18: Hybrid Search (Reciprocal Rank Fusion) — 316 lines, 43 tests
@@ -1800,14 +2083,14 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 
 ### Phase 3 Tasks (Completed)
 
-- Task 20: Pipeline A — LLM-Only (MS-GraphRAG) ingestion — 260 lines, 40 tests
+- Task 20: Pipeline A — LLM-Only (MS-GraphRAG) ingestion — 275 lines, 43 tests (includes cache-aware multi-chunk extraction)
 - Task 21: Evaluation Benchmark + LLM Judge — 425 lines, 55 tests
 - Task 22: Evaluation Reporter — 569 lines, 43 tests
 
 ### Phase 4 Tasks (Completed)
 
 - Task 23: Staleness Detector — 159 lines, 17 tests
-- Task 24: Edge Suggester — 234 lines, 25 tests
+- Task 24: Edge Suggester — 295 lines, 29 tests (includes explicit context caching for batch assessment)
 - Task 25: Feedback Recording + Rejection Filter — 116 lines, 23 tests
 - Task 26: Consolidation Engine — 283 lines, 20 tests
 - Task 27: Wire maintenance into MemoryGraph API — 341 lines total, 31 tests (14 new)
@@ -1819,13 +2102,82 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 - Task 30: Conversation Ingestion — `ingest_conversation()` with 4 edge types, input validation, 15 tests
 - Task 31: Integration Test — End-to-end workflow test exercising all API methods, 11 tests
 
+### Phase 6 Tasks (Completed)
+
+- Task 32: ConversationTurn + Conversation vector indexes — 2 new cosine vector indexes in schema
+- Task 33: Add `conversation_turn_embedding` to local search `DEFAULT_INDEXES` — 5 indexes total
+- Task 34: Unit tests for conversation-based retrieval — 7 mock-based tests
+- Task 35: Add `requires_neo4j` pytest skip marker — auto-skip via `pytest_collection_modifyitems`
+- Task 36: Apply `requires_neo4j` to existing live-DB tests — 3 test files decorated
+- Task 37: Live MCP server integration tests (tools) — 15 tests against real Neo4j
+- Task 38: Live MCP server integration tests (resources) — 5 resource tests
+- Task 39: Live conversation retrieval end-to-end test — 3 E2E chain tests
+
+### Phase 7 Tasks (Completed)
+
+- Task 40: FastAPI app factory + `GET /health` — lifespan, CORS, health check
+- Task 41: `GET /status` endpoint — Pydantic `GraphStatusResponse`
+- Task 42: `POST /query` endpoint — 3 modes + auto-classification
+- Task 43: `POST /ingest` + `POST /remember` endpoints — document and memory ingestion
+- Task 44: `POST /conversation` endpoint — full conversation ingestion
+- Task 45: `GET /suggestions` + `POST /feedback` endpoints — edge suggestions and feedback
+- Task 46: `GET /nodes/{node_id}` + `GET /communities/{community_id}` — detail views with 404 handling
+- Task 47: REST API error handling — global exception handler
+- Task 48: Frontend scaffolding — Next.js 14+ app-router, TypeScript, Tailwind, typed API client
+- Task 49: Graph status dashboard page — node/edge counts, breakdown tables, auto-refresh
+- Task 50: Query interface page — text input, mode selector, scored results
+- Task 51: Suggestion review page — accept/reject with feedback
+- Task 52: Node + community detail pages — properties, relationships, clickable links
+
+### Phase 8 Tasks (Completed)
+
+- Task 53: Plugin scaffolding + settings — manifest, esbuild config, `AgenticMemorySettingTab`
+- Task 54: API client module — Obsidian `requestUrl`-based typed client
+- Task 55: Query from command palette — `QueryModal` with mode dropdown and results display
+- Task 56: Ingest current note command — sends active file path to REST API
+- Task 57: Graph status sidebar view — `StatusView` ItemView with refresh, connection indicator
+- Task 58: Build + distribution setup — esbuild bundles to `main.js` + `manifest.json` + `styles.css`
+
+### Phase 9 Tasks (Completed)
+
+**Feature 1: Bi-Temporal Edges** (inspired by Zep/Graphiti)
+- Task 62: Add `valid_from`/`valid_until` to GraphEdge model — 4 tests
+- Task 63: Add `invalidate_edge()`/`invalidate_edges_for_node()` to GraphOperations — 4 tests
+- Task 64: Add temporal filtering to `traverse()` with `as_of` parameter — 3 tests
+- Task 65: Integrate edge invalidation into StalenessDetector — 2 tests
+- Task 66: Add `temporal_validity` signal to reranker (weight 0.05) — 3 tests
+
+**Feature 2: Query Expansion** (inspired by QMD)
+- Task 67: Create `QueryExpander` class — 5 tests
+- Task 68: Add `search_expanded()` to LocalSearch — 3 tests
+- Task 69: Add query expansion config settings
+- Task 70: Integrate query expansion into HybridSearch — 3 tests
+
+**Feature 3: Memory Evolution** (inspired by A-MEM)
+- Task 71: Create `EvolutionEngine` class — 6 tests
+- Task 72: Add evolution config settings
+- Task 73: Integrate evolution into PipelineA — 3 tests
+- Task 74: Integrate evolution into `MemoryGraph.remember()` — 2 tests
+
+**Feature 4: Auto-Capture Hooks** (inspired by claude-mem)
+- Task 75: Create `SessionCapture` class — 5 tests
+- Task 76: Add auto-capture config settings
+- Task 77: Add `ingest_session()` to MemoryGraph API — 2 tests
+- Task 78: Add MCP tool `memory_ingest_session` — 2 tests
+- Task 79: Add REST endpoint `POST /session` — 2 tests
+
+**Feature 5: LLM Re-ranking** (inspired by QMD)
+- Task 80: Create `LLMReranker` class with `should_rerank()`, `apply_llm_scores()` — 8 tests
+- Task 81: Add LLM re-ranking config settings
+- Task 82: Integrate LLM re-ranking into LocalSearch — 3 tests
+
 ### Phase 3 Test Highlights
 
 | Test Area | Key Tests | What's Verified |
 |---|---|---|
 | **Pipeline A Chunking** | `TestChunkText` (9 tests) | Fixed-size overlap, zero overlap, exact boundaries, overlap >= chunk_size raises ValueError |
 | **Entity Resolution** | `TestResolveEntities` (9 tests) | Case-insensitive dedup, description merge, max confidence, first-seen type, pipeline_a tagging |
-| **Pipeline A Integration** | `TestPipelineA` (22 tests) | Full 7-step pipeline, single-pass upsert, edge remapping, missing entity edge skip, empty input |
+| **Pipeline A Integration** | `TestPipelineA` (25 tests) | Full 7-step pipeline, single-pass upsert, edge remapping, missing entity edge skip, empty input, cache-aware multi-chunk extraction, single-chunk cache skip, cache failure fallback |
 | **Benchmark Runner** | 16 tests | Query execution via MemoryGraph, latency measurement, error handling, custom query lists |
 | **LLM Judge** | `TestParseScore` (9 tests) | Two-pass regex: labeled → standalone → default, edge cases (ranges, multi-digit) |
 | **LLM Judge** | `TestLLMJudge` (9 tests) | Gemini API call, error recovery, context assembly, benchmark result judging |
@@ -1841,6 +2193,7 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 | **Staleness Detector** | `TestSymbolFinding` (4 tests) | Regex patterns for def/class/method, whitespace handling, .py-only scanning |
 | **Edge Suggester** | `TestSuggest` (12 tests) | Lonely node discovery, vector similarity, LLM assessment, self-loop prevention, confidence filtering |
 | **Edge Suggester** | `TestLLMParsing` (8 tests) | JSON response parsing, missing fields, malformed responses, graceful error handling |
+| **Edge Suggester Caching** | `TestCaching` (4 tests) | Cache creation for multiple lonely nodes, single-node cache skip, cache failure fallback, cached_content config verification |
 | **Feedback** | `TestFeedbackRecorder` (10 tests) | Accept/reject recording, composite target_id, Cypher MERGE, reason propagation |
 | **Feedback** | `TestRejectionFilter` (13 tests) | Bidirectional pair checking, fail-open before load(), malformed target_id handling |
 | **Consolidation** | `TestMergeDuplicates` (8 tests) | Vector search, union-find clustering, primary selection, edge transfer, self-loop prevention |
@@ -1856,6 +2209,37 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 | **Conversation Ingestion** | 15 tests | Node creation, PART_OF/NEXT/PRODUCED/DISCUSSED edges, embedding generation, input validation, edge cases |
 | **Integration Test** | 11 tests | Full sequential workflow: ingest → query (3 modes) → remember → conversation → status → feedback → suggestions → maintenance |
 
+### Phase 6 Test Highlights
+
+| Test Area | Key Tests | What's Verified |
+|---|---|---|
+| **Schema Indexes** | 1 test | ConversationTurn + Conversation vector indexes created in schema |
+| **Conversation Retrieval** | 7 tests | ConversationTurn appears in search results, graph expansion finds parent Conversation, PRODUCED nodes reachable, mixed node type dedup |
+| **Live MCP Tools** | 15 tests | `graph_status` on empty DB, `remember`+`query` round-trip, `ingest` document, `feedback` recording, `ingest_conversation`+query |
+| **Live MCP Resources** | 5 tests | `resource_graph_stats`, `resource_node_details`, `resource_community_details` against real Neo4j data |
+| **Live Conversation E2E** | 3 tests | Full chain: ingest conversation → vector search returns ConversationTurn → graph traversal reaches linked knowledge nodes, PART_OF/NEXT/DISCUSSED edges verified |
+
+### Phase 7 Test Highlights
+
+| Test Area | Key Tests | What's Verified |
+|---|---|---|
+| **REST API Health** | 1 test | `GET /health` returns `{"status": "ok"}` |
+| **REST API Status** | 1 test | `GET /status` delegates to `graph_status()` |
+| **REST API Query** | 4 tests | All 3 modes (local/global/hybrid) + auto-classification |
+| **REST API Ingest** | 2 tests | `POST /ingest` filepath, `POST /remember` content+metadata |
+| **REST API Conversation** | 1 test | `POST /conversation` full parameter forwarding |
+| **REST API Suggestions** | 2 tests | `GET /suggestions` with query params, `POST /feedback` recording |
+| **REST API Detail Views** | 4 tests | Node details (with 404 + embedding sanitization), community details (with 404) |
+| **REST API Errors** | 1 test | Global exception handler returns 500 with detail message |
+| **Frontend Build** | Manual | `npm run build` produces 7 routes (dashboard, query, suggestions, node detail, community detail) |
+
+### Phase 8 Test Highlights
+
+| Test Area | Key Tests | What's Verified |
+|---|---|---|
+| **Obsidian Plugin Build** | Manual | `npm run build` produces `main.js` (~12KB), esbuild bundles all modules |
+| **Plugin Architecture** | Manual | 4 commands registered, ribbon icon, settings tab, status view |
+
 ### Known Limitations
 
 - **Edge confidence approximation**: `LocalSearch._expand_graph()` assigns `min_confidence` as the `edge_confidence` for traversal neighbours because `GraphOperations.traverse()` does not return per-edge confidence. This makes the reranker's edge confidence signal a constant for graph-expanded nodes. A future improvement would expose actual path confidence from the traversal query.
@@ -1863,10 +2247,12 @@ uv run pytest --cov=agentic_memory --cov-report=term-missing
 - **Single-level communities**: Community detection currently runs at a single level (default 0). Hierarchical multi-level detection is supported by the `level` parameter but not yet exercised by the summarizer or retrieval pipeline.
 - **Synchronous LLM judge**: `LLMJudge.judge()` calls Gemini synchronously, blocking the event loop. For batch evaluation workflows, consider running in a thread pool via `asyncio.to_thread()`.
 - **Token cost tracking**: The evaluation reporter compares latency but does not yet track LLM token costs per pipeline (API call tracking deferred).
-- **Synchronous LLM edge assessment**: `EdgeSuggester` calls Gemini synchronously for each candidate pair. For graphs with many lonely nodes, consider batching or `asyncio.to_thread()`.
+- **Synchronous LLM edge assessment**: `EdgeSuggester` calls Gemini synchronously for each candidate pair. Explicit context caching mitigates the token cost for batches with 2+ lonely nodes, but for very large graphs, consider `asyncio.to_thread()` for non-blocking execution.
 - **Community rebuild stub**: `ConsolidationEngine._rebuild_communities()` is a no-op that returns `True`. Actual Leiden re-detection is triggered externally via the community module.
 - **O(N^2) duplicate detection**: `ConsolidationEngine._merge_duplicates()` performs a vector search per entity node. For very large graphs, consider a batch vector similarity index query.
+- **Frontend tests**: The Next.js frontend and Obsidian plugin have build verification only — no automated unit or integration tests yet.
+- **REST API authentication**: The REST API has no authentication or rate limiting — intended for local development use.
 
-Full 31-task implementation plan: `docs/plans/2026-03-07-graphrag-agentic-memory-implementation.md`
+Full 58-task implementation plan: `docs/plans/2026-03-07-graphrag-agentic-memory-implementation.md`
 
 Full system design: `docs/plans/2026-03-07-graphrag-agentic-memory-design.md`

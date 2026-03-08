@@ -142,14 +142,15 @@ class StalenessDetector:
         )
 
     async def _mark_stale(self, name: str, file_path: str) -> None:
-        """Tag a CodeSymbol node as stale."""
+        """Tag a CodeSymbol node as stale and invalidate its edges."""
         now_iso = datetime.now(UTC).isoformat()
         query = """
             MATCH (s:CodeSymbol {name: $name, file_path: $file_path})
             SET s.status = "stale",
                 s.stale_since = $now
+            RETURN elementId(s) AS id
             """
-        await self._ops.client.execute_write(
+        records = await self._ops.client.execute_write(
             query,
             {
                 "name": name,
@@ -157,3 +158,5 @@ class StalenessDetector:
                 "now": now_iso,
             },
         )
+        if records:
+            await self._ops.invalidate_edges_for_node(records[0]["id"])

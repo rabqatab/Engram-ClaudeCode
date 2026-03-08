@@ -20,6 +20,7 @@ class TestMemoryGraphAPI:
         with patch("agentic_memory.api.EmbeddingService") as mock_embed:
             mock_instance = MagicMock()
             mock_instance.embed.return_value = [0.1] * 3072
+            mock_instance.embed_query.return_value = [0.1] * 3072
             mock_instance.embed_batch.return_value = [[0.1] * 3072]
             mock_embed.return_value = mock_instance
 
@@ -87,6 +88,7 @@ class TestQueryMethod:
         with patch("agentic_memory.api.EmbeddingService") as mock_embed:
             mock_instance = MagicMock()
             mock_instance.embed.return_value = FAKE_EMBEDDING
+            mock_instance.embed_query.return_value = FAKE_EMBEDDING
             mock_instance.embed_batch.return_value = [FAKE_EMBEDDING]
             mock_embed.return_value = mock_instance
 
@@ -710,6 +712,7 @@ class TestConversationIngestion:
             mg._ops.create_edge = AsyncMock()
             mg._embeddings = MagicMock()
             mg._embeddings.embed = MagicMock(return_value=[0.1] * 3072)
+            mg._embeddings.embed_query = MagicMock(return_value=[0.1] * 3072)
             return mg
 
     # -----------------------------------------------------------------------
@@ -983,3 +986,67 @@ class TestConversationIngestion:
         assert "conversation_created" in result
         assert "turns_created" in result
         assert "edges_created" in result
+
+
+# ---------------------------------------------------------------------------
+# Evolution in remember() and ingest_session()
+# ---------------------------------------------------------------------------
+
+
+class TestEvolutionAndSessionAPI:
+    """Tests for evolution in remember() and ingest_session() delegation."""
+
+    @pytest.fixture
+    def mg_with_mocks(self):
+        """Create a MemoryGraph with mocked internals."""
+        mg = MemoryGraph()
+        mg._ops = AsyncMock()
+        mg._ops.upsert_node = AsyncMock(return_value="id-mem")
+        mg._embeddings = MagicMock()
+        mg._embeddings.embed.return_value = [0.1] * 3072
+        mg._embeddings.embed_query.return_value = [0.1] * 3072
+        return mg
+
+    @pytest.mark.asyncio
+    async def test_remember_evolves_neighbors(self, mg_with_mocks):
+        mg = mg_with_mocks
+        mg._evolution_engine = AsyncMock()
+        mg._evolution_engine.evolve_neighbors = AsyncMock(return_value=1)
+
+        with patch("agentic_memory.api.settings") as ms:
+            ms.evolution_enabled = True
+            await mg.remember("User prefers bun", key="pkg_manager")
+
+        mg._evolution_engine.evolve_neighbors.assert_called_once_with(
+            "id-mem", "pkg_manager", "User prefers bun",
+        )
+
+    @pytest.mark.asyncio
+    async def test_remember_works_without_evolution(self, mg_with_mocks):
+        mg = mg_with_mocks
+        mg._evolution_engine = None
+
+        with patch("agentic_memory.api.settings") as ms:
+            ms.evolution_enabled = False
+            node_id = await mg.remember("content", key="k")
+
+        assert node_id == "id-mem"
+
+    @pytest.mark.asyncio
+    async def test_ingest_session_delegates_to_capture(self, mg_with_mocks):
+        mg = mg_with_mocks
+        mg._ops.client = AsyncMock()
+        mg._ops.client.execute = AsyncMock(return_value=[])
+        mg._ops.create_edge = AsyncMock()
+
+        messages = [{"role": "user", "content": "Hi"}]
+        result = await mg.ingest_session("sess-1", messages, project="test")
+
+        assert isinstance(result, dict)
+        assert "turns_created" in result
+
+    @pytest.mark.asyncio
+    async def test_ingest_session_requires_connect(self):
+        mg = MemoryGraph()
+        with pytest.raises(AssertionError):
+            await mg.ingest_session("s1", [])

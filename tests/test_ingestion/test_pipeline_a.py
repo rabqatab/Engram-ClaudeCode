@@ -228,6 +228,17 @@ class TestPipelineA:
                 _make_edge("FastAPI", "OAuth2", "implements", 0.9),
             ],
         )
+        extractor.extract_with_cache.return_value = ExtractedData(
+            entities=[
+                _make_entity("FastAPI", "technology", "Web framework", 0.9),
+                _make_entity("OAuth2", "concept", "Auth protocol", 0.85),
+            ],
+            edges=[
+                _make_edge("FastAPI", "OAuth2", "implements", 0.9),
+            ],
+        )
+        extractor.create_document_cache.return_value = "cachedContents/test-123"
+        extractor.delete_cache.return_value = None
         return extractor
 
     @pytest.fixture
@@ -288,8 +299,8 @@ class TestPipelineA:
         text = "a" * 150
         stats = await pipeline.ingest_text(text)
         assert stats["chunks"] == 2
-        # Extractor should be called once per chunk
-        assert pipeline.extractor.extract.call_count == 2
+        # Multi-chunk uses cached extraction
+        assert pipeline.extractor.extract_with_cache.call_count == 2
 
     async def test_ingest_text_empty_returns_zeros(self, pipeline):
         stats = await pipeline.ingest_text("")
@@ -357,8 +368,8 @@ class TestPipelineA:
 
     async def test_entity_resolution_deduplicates(self, pipeline):
         """When multiple chunks extract the same entity, it should be deduplicated."""
-        # Make extractor return the same entity for each chunk
-        pipeline.extractor.extract.return_value = ExtractedData(
+        # Make extractor return the same entity for each chunk (via cached path)
+        pipeline.extractor.extract_with_cache.return_value = ExtractedData(
             entities=[_make_entity("Python", "technology", "A language", 0.9)],
             edges=[],
         )
@@ -411,7 +422,7 @@ class TestPipelineA:
         """Entities from different chunks with different descriptions get merged."""
         call_count = {"n": 0}
 
-        def mock_extract(text):
+        def mock_extract(text, cache_name):
             call_count["n"] += 1
             if call_count["n"] == 1:
                 return ExtractedData(
@@ -424,7 +435,7 @@ class TestPipelineA:
                     edges=[],
                 )
 
-        pipeline.extractor.extract.side_effect = mock_extract
+        pipeline.extractor.extract_with_cache.side_effect = mock_extract
         pipeline.embeddings.embed_batch.return_value = [[0.1] * 3072]
 
         text = "a" * 150  # 2 chunks with chunk_size=100, overlap=20
@@ -512,3 +523,110 @@ class TestPipelineA:
 
         stats = await pipeline.ingest_text("text")
         assert stats["edges_created"] == 2
+
+    async def test_ingest_text_uses_cache_for_multi_chunk(self, pipeline):
+        """Multi-chunk documents should use caching for extraction."""
+        text = "a" * 150  # 2 chunks with chunk_size=100, overlap=20
+        await pipeline.ingest_text(text)
+
+        pipeline.extractor.create_document_cache.assert_called_once_with(text)
+        assert pipeline.extractor.extract_with_cache.call_count == 2
+        pipeline.extractor.extract.assert_not_called()
+        pipeline.extractor.delete_cache.assert_called_once_with(
+            "cachedContents/test-123",
+        )
+
+    async def test_ingest_text_skips_cache_for_single_chunk(self, pipeline):
+        """Single-chunk documents should not attempt caching."""
+        text = "short text"  # 1 chunk
+        await pipeline.ingest_text(text)
+
+        pipeline.extractor.create_document_cache.assert_not_called()
+        pipeline.extractor.extract.assert_called_once()
+        pipeline.extractor.extract_with_cache.assert_not_called()
+
+    async def test_ingest_text_falls_back_when_cache_creation_fails(self, pipeline):
+        """When cache creation returns None, uncached extract() should be used."""
+        pipeline.extractor.create_document_cache.return_value = None
+        text = "a" * 150  # 2 chunks
+        await pipeline.ingest_text(text)
+
+        pipeline.extractor.create_document_cache.assert_called_once()
+        assert pipeline.extractor.extract.call_count == 2
+        pipeline.extractor.extract_with_cache.assert_not_called()
+        pipeline.extractor.delete_cache.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Memory evolution integration
+# ---------------------------------------------------------------------------
+
+
+class TestEvolutionIntegration:
+    """Tests for evolution engine integration in PipelineA."""
+
+    @pytest.fixture
+    def pipeline_with_evolution(self):
+        ops = AsyncMock()
+        ops.upsert_node = AsyncMock(side_effect=lambda label, entity: f"id-{entity.name.lower()}")
+
+        extractor = MagicMock()
+        extractor.extract.return_value = ExtractedData(
+            entities=[_make_entity("Redis", description="In-memory store")],
+            edges=[],
+        )
+        extractor.create_document_cache.return_value = None
+
+        embeddings = MagicMock()
+        embeddings.embed_batch.return_value = [[0.1] * 3072]
+
+        evolution_engine = AsyncMock()
+        evolution_engine.evolve_neighbors = AsyncMock(return_value=2)
+
+        return PipelineA(
+            ops=ops, extractor=extractor,
+            embedding_service=embeddings,
+            chunk_size=100, chunk_overlap=10,
+            evolution_engine=evolution_engine,
+        )
+
+    @pytest.mark.asyncio
+    async def test_ingest_text_evolves_when_enabled(self, pipeline_with_evolution):
+        with patch("agentic_memory.ingestion.pipeline_a.settings") as ms:
+            ms.evolution_enabled = True
+            stats = await pipeline_with_evolution.ingest_text("Some text about Redis")
+
+        assert stats.get("neighbors_evolved", 0) == 2
+        pipeline_with_evolution.evolution_engine.evolve_neighbors.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_ingest_text_skips_evolution_when_disabled(self, pipeline_with_evolution):
+        with patch("agentic_memory.ingestion.pipeline_a.settings") as ms:
+            ms.evolution_enabled = False
+            stats = await pipeline_with_evolution.ingest_text("Some text about Redis")
+
+        assert stats.get("neighbors_evolved", 0) == 0
+        pipeline_with_evolution.evolution_engine.evolve_neighbors.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_ingest_text_works_without_evolution_engine(self):
+        ops = AsyncMock()
+        ops.upsert_node = AsyncMock(return_value="id-1")
+
+        extractor = MagicMock()
+        extractor.extract.return_value = ExtractedData(
+            entities=[_make_entity("Test")], edges=[],
+        )
+        extractor.create_document_cache.return_value = None
+
+        embeddings = MagicMock()
+        embeddings.embed_batch.return_value = [[0.1] * 3072]
+
+        pipeline = PipelineA(
+            ops=ops, extractor=extractor,
+            embedding_service=embeddings,
+            chunk_size=100, chunk_overlap=10,
+            evolution_engine=None,
+        )
+        stats = await pipeline.ingest_text("text")
+        assert "chunks" in stats

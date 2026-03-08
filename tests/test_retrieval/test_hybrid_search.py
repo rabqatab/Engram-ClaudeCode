@@ -6,7 +6,7 @@ tests run without a live Neo4j instance or Gemini API key.
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -595,3 +595,50 @@ class TestAssembleContext:
         # With budget=150, the candidate should not fit.
         assert len(result.results) == 0
         assert result.total_tokens <= 150
+
+
+# ---------------------------------------------------------------------------
+# Query expansion integration
+# ---------------------------------------------------------------------------
+
+
+class TestQueryExpansion:
+    """Hybrid search integrates with QueryExpander when enabled."""
+
+    @pytest.mark.asyncio
+    async def test_hybrid_uses_expansion_when_enabled(self, mock_local, mock_global):
+        mock_local.search_expanded = AsyncMock(return_value=[
+            _candidate("exp-1", 0.9),
+        ])
+        expander = MagicMock()
+        expander.expand.return_value = ["original", "alt1", "alt2"]
+
+        hs = HybridSearch(mock_local, mock_global, query_expander=expander)
+        with patch("agentic_memory.retrieval.hybrid_search.settings") as ms:
+            ms.query_expansion_enabled = True
+            ms.query_expansion_max = 3
+            ms.default_top_k = 10
+            ms.token_budget = 4000
+            await hs.search("original")
+
+        mock_local.search_expanded.assert_awaited_once()
+        expander.expand.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_hybrid_skips_expansion_when_disabled(self, mock_local, mock_global):
+        expander = MagicMock()
+        hs = HybridSearch(mock_local, mock_global, query_expander=expander)
+        with patch("agentic_memory.retrieval.hybrid_search.settings") as ms:
+            ms.query_expansion_enabled = False
+            ms.default_top_k = 10
+            ms.token_budget = 4000
+            await hs.search("query")
+
+        mock_local.search.assert_awaited_once()
+        expander.expand.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_hybrid_works_without_expander(self, mock_local, mock_global):
+        hs = HybridSearch(mock_local, mock_global, query_expander=None)
+        result = await hs.search("query")
+        assert isinstance(result, HybridResult)

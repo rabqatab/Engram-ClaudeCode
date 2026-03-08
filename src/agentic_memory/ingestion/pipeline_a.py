@@ -21,9 +21,11 @@ from pathlib import Path
 
 from agentic_memory.community.detection import CommunityDetector
 from agentic_memory.community.summarizer import CommunitySummarizer
+from agentic_memory.config import settings
 from agentic_memory.graph.operations import GraphOperations
 from agentic_memory.ingestion.embeddings import EmbeddingService
 from agentic_memory.ingestion.llm_extractor import ExtractedData, LLMExtractor
+from agentic_memory.maintenance.evolution import EvolutionEngine
 from agentic_memory.models.edges import GraphEdge
 from agentic_memory.models.nodes import Entity
 
@@ -133,6 +135,7 @@ class PipelineA:
         community_summarizer: CommunitySummarizer | None = None,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+        evolution_engine: EvolutionEngine | None = None,
     ):
         self.ops = ops
         self.extractor = extractor
@@ -141,6 +144,7 @@ class PipelineA:
         self.community_summarizer = community_summarizer
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
+        self.evolution_engine = evolution_engine
 
     async def ingest_text(self, text: str) -> dict[str, int]:
         """Ingest raw text through the full LLM-only pipeline.
@@ -169,15 +173,26 @@ class PipelineA:
         if not chunks:
             return stats
 
-        # Step 2: LLM extraction per chunk
+        # Step 2: LLM extraction per chunk (with caching for multi-chunk documents)
         all_entities: list[Entity] = []
         all_edges: list[GraphEdge] = []
 
-        for i, chunk in enumerate(chunks):
-            logger.debug("Extracting from chunk %d/%d", i + 1, len(chunks))
-            extracted: ExtractedData = self.extractor.extract(chunk)
-            all_entities.extend(extracted.entities)
-            all_edges.extend(extracted.edges)
+        cache_name = (
+            self.extractor.create_document_cache(text) if len(chunks) > 1 else None
+        )
+
+        try:
+            for i, chunk in enumerate(chunks):
+                logger.debug("Extracting from chunk %d/%d", i + 1, len(chunks))
+                if cache_name:
+                    extracted = self.extractor.extract_with_cache(chunk, cache_name)
+                else:
+                    extracted = self.extractor.extract(chunk)
+                all_entities.extend(extracted.entities)
+                all_edges.extend(extracted.edges)
+        finally:
+            if cache_name:
+                self.extractor.delete_cache(cache_name)
 
         stats["entities_extracted"] = len(all_entities)
         logger.info(
@@ -219,6 +234,16 @@ class PipelineA:
                 stats["entities_embedded"] += 1
 
         logger.info("Upserted and embedded %d entities", stats["entities_embedded"])
+
+        # Step 5b: Memory evolution (enrich neighbors of newly ingested entities)
+        if self.evolution_engine and settings.evolution_enabled:
+            for entity in resolved:
+                node_id = name_to_id.get(entity.name.lower())
+                if node_id:
+                    evolved = await self.evolution_engine.evolve_neighbors(
+                        node_id, entity.name, entity.description or "",
+                    )
+                    stats["neighbors_evolved"] = stats.get("neighbors_evolved", 0) + evolved
 
         # Upsert edges, remapping source/target names to element IDs
         for edge in all_edges:

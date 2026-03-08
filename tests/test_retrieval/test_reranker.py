@@ -7,6 +7,7 @@ import pytest
 from agentic_memory.retrieval.reranker import (
     DEFAULT_WEIGHTS,
     ScoredCandidate,
+    _compute_temporal_validity,
     compute_graph_score,
     rerank,
 )
@@ -67,13 +68,15 @@ class TestScoringFormula:
         assert sc.hop_distance_score == pytest.approx(0.5)  # 1/(1+1)
         assert sc.node_freshness_score == pytest.approx(0.1)  # 1/(1+9)
         assert sc.explicit_edge_bonus_score == pytest.approx(1.0)
+        assert sc.temporal_validity_score == pytest.approx(1.0)  # no valid_until
 
         expected = (
-            0.4 * 0.9   # vector_similarity
+            0.4 * 0.9    # vector_similarity
             + 0.2 * 0.8  # edge_confidence
             + 0.2 * 0.5  # hop_distance
-            + 0.1 * 0.1  # node_freshness
+            + 0.05 * 0.1 # node_freshness
             + 0.1 * 1.0  # explicit_edge_bonus
+            + 0.05 * 1.0 # temporal_validity
         )
         assert sc.score == pytest.approx(expected)
 
@@ -132,8 +135,9 @@ class TestScoringFormula:
         )
         sc = compute_graph_score(candidate, now=NOW)
         # hop = 1/(1+1000) ~= 0.000999; freshness = 1/(1+10000) ~= 0.0001
+        # temporal_validity = 1.0 (no valid_until)
         assert sc.score == pytest.approx(
-            0.2 * (1.0 / 1001) + 0.1 * (1.0 / 10001)
+            0.2 * (1.0 / 1001) + 0.05 * (1.0 / 10001) + 0.05 * 1.0
         )
 
 
@@ -226,6 +230,7 @@ class TestCustomWeights:
             "hop_distance": 0.0,
             "node_freshness": 0.0,
             "explicit_edge_bonus": 0.0,
+            "temporal_validity": 0.0,
         }
         candidate = _make_candidate(vector_score=0.77)
         sc = compute_graph_score(candidate, weights=weights, now=NOW)
@@ -238,6 +243,7 @@ class TestCustomWeights:
             "hop_distance": 1.0,
             "node_freshness": 0.0,
             "explicit_edge_bonus": 0.0,
+            "temporal_validity": 0.0,
         }
         candidate = _make_candidate(hop_distance=3)
         sc = compute_graph_score(candidate, weights=weights, now=NOW)
@@ -265,6 +271,7 @@ class TestCustomWeights:
             "hop_distance": 0.0,
             "node_freshness": 0.0,
             "explicit_edge_bonus": 1.0,
+            "temporal_validity": 0.0,
         }
         candidates = [
             _make_candidate(node_id="a", source="pipeline_a"),
@@ -384,8 +391,8 @@ class TestDefaultWeights:
     def test_weights_sum_to_one(self):
         assert sum(DEFAULT_WEIGHTS.values()) == pytest.approx(1.0)
 
-    def test_five_signals(self):
-        assert len(DEFAULT_WEIGHTS) == 5
+    def test_six_signals(self):
+        assert len(DEFAULT_WEIGHTS) == 6
 
     def test_expected_keys(self):
         expected = {
@@ -394,5 +401,26 @@ class TestDefaultWeights:
             "hop_distance",
             "node_freshness",
             "explicit_edge_bonus",
+            "temporal_validity",
         }
         assert set(DEFAULT_WEIGHTS.keys()) == expected
+
+
+# ---------------------------------------------------------------------------
+# Temporal validity signal
+# ---------------------------------------------------------------------------
+
+
+class TestTemporalValidity:
+    """Tests for the temporal_validity scoring signal."""
+
+    def test_temporal_validity_currently_valid(self):
+        """valid_until=None -> score 1.0."""
+        assert _compute_temporal_validity(None) == 1.0
+
+    def test_temporal_validity_expired(self):
+        """valid_until in past -> score 0.0."""
+        assert _compute_temporal_validity("2026-01-01T00:00:00+00:00") == 0.0
+
+    def test_default_weights_sum_to_one(self):
+        assert sum(DEFAULT_WEIGHTS.values()) == pytest.approx(1.0)

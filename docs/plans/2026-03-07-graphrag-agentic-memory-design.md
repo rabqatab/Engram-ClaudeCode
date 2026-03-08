@@ -268,7 +268,7 @@ Input Document ──▶ Is it linking-guide compliant?
                   Community Detection (incremental Leiden)
                          │
                          ▼
-                  Community Summary Generation (Gemini 3 Pro)
+                  Community Summary Generation (Gemini 3.1 Pro)
 ```
 
 #### Structured Doc Parser {#structured-parser}
@@ -325,7 +325,7 @@ ALL Input Content ──▶ Chunking (fixed-size or semantic)
                     Leiden Community Detection
                               │
                               ▼
-                    Community Summary Generation (Gemini 3 Pro)
+                    Community Summary Generation (Gemini 3.1 Pro)
 ```
 
 ### LLM Entity Extraction Prompt {#extraction-prompt}
@@ -553,7 +553,7 @@ Related:
 
 | Metric | Description | Method |
 |---|---|---|
-| **Retrieval Relevance** | Are returned chunks useful? | LLM-as-judge (Gemini 3 Pro), 1-5 scale |
+| **Retrieval Relevance** | Are returned chunks useful? | LLM-as-judge (Gemini 3.1 Pro), 1-5 scale |
 | **Graph Coverage** | How much content is in the graph? | Node count / total symbols+paragraphs |
 | **Edge Precision** | Are extracted relationships correct? | Sampled review |
 | **Latency** | Query-to-results time | Wall-clock measurement |
@@ -692,7 +692,7 @@ Related:
 |---|---|---|
 | **Embedding Model** | `gemini-embedding-001` | 3072 dims (MRL, truncatable to 768/1536), 100+ languages |
 | **LLM (extraction)** | Gemini 3.1 Flash Lite | Speed/cost optimized for high-volume entity extraction |
-| **LLM (judging/eval)** | Gemini 3 Pro | Higher reasoning for evaluation and complex assessment |
+| **LLM (judging/eval)** | Gemini 3.1 Pro | Higher reasoning for evaluation and complex assessment |
 | **Graph DB** | Neo4j | Native graph + built-in vector index |
 | **Framework** | FastAPI + MCP Python SDK | Async HTTP + MCP server |
 | **Python** | 3.12+ | Modern Python with type hints |

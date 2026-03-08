@@ -2,6 +2,8 @@ import pytest
 from agentic_memory.graph.client import GraphClient
 from agentic_memory.graph.schema import setup_schema
 
+pytestmark = pytest.mark.requires_neo4j
+
 
 class TestSchema:
     @pytest.fixture
@@ -27,6 +29,15 @@ class TestSchema:
         records = await client.execute("SHOW INDEXES")
         index_names = [r["name"] for r in records]
         assert any("embedding" in n.lower() for n in index_names)
+
+    async def test_setup_schema_creates_conversation_vector_indexes(
+        self, client, clean_db,
+    ):
+        await setup_schema(client)
+        records = await client.execute("SHOW INDEXES")
+        index_names = [r["name"] for r in records]
+        assert "conversation_turn_embedding" in index_names
+        assert "conversation_embedding" in index_names
 
     async def test_setup_schema_is_idempotent(self, client, clean_db):
         await setup_schema(client)

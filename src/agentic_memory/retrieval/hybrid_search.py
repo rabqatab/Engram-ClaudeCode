@@ -68,15 +68,19 @@ class HybridSearch:
         A :class:`LocalSearch` instance.
     global_search:
         A :class:`GlobalSearch` instance.
+    query_expander:
+        Optional :class:`QueryExpander` for query reformulation.
     """
 
     def __init__(
         self,
         local_search: LocalSearch,
         global_search: GlobalSearch,
+        query_expander: "QueryExpander | None" = None,
     ) -> None:
         self._local = local_search
         self._global = global_search
+        self._expander = query_expander
 
     # ------------------------------------------------------------------
     # Public API
@@ -124,8 +128,16 @@ class HybridSearch:
         )
 
         # 1. Run local and global in parallel
+        if self._expander and settings.query_expansion_enabled:
+            queries = self._expander.expand(
+                query, max_expansions=settings.query_expansion_max,
+            )
+            local_coro = self._local.search_expanded(queries, top_k=top_k)
+        else:
+            local_coro = self._local.search(query, top_k=top_k)
+
         local_results, global_results = await asyncio.gather(
-            self._local.search(query, top_k=top_k),
+            local_coro,
             self._global.search(query, top_communities=top_communities),
         )
         logger.debug(

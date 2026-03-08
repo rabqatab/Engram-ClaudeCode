@@ -596,3 +596,34 @@ class TestResourceNodeDetails:
 
         assert "error" in data
         assert "query failed" in data["error"]
+
+
+# ---------------------------------------------------------------------------
+# memory_ingest_session tests
+# ---------------------------------------------------------------------------
+
+
+class TestMemoryIngestSession:
+    async def test_mcp_ingest_session_tool(self, mcp_server, mock_mg):
+        mock_mg.ingest_session = AsyncMock(return_value={
+            "turns_created": 2, "entities_extracted": 0, "edges_created": 3,
+        })
+
+        messages_json = json.dumps([
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": "Hi there"},
+        ])
+        result = await mcp_server.memory_ingest_session(
+            "sess-1", messages_json, project="test",
+        )
+
+        assert result["turns_created"] == 2
+        assert result["edges_created"] == 3
+        mock_mg.ingest_session.assert_awaited_once()
+
+    async def test_mcp_ingest_session_invalid_json(self, mcp_server, mock_mg):
+        result = await mcp_server.memory_ingest_session(
+            "sess-bad", "not valid json",
+        )
+        assert "error" in result
+        assert "Invalid JSON" in result["error"]

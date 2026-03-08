@@ -11,8 +11,10 @@ from agentic_memory.graph.schema import setup_schema
 from agentic_memory.graph.operations import GraphOperations
 from agentic_memory.ingestion.embeddings import EmbeddingService
 from agentic_memory.ingestion.pipeline_b import PipelineB
+from agentic_memory.ingestion.session_capture import SessionCapture
 from agentic_memory.maintenance.consolidation import ConsolidationEngine
 from agentic_memory.maintenance.edge_suggester import EdgeSuggester
+from agentic_memory.maintenance.evolution import EvolutionEngine
 from agentic_memory.maintenance.feedback import FeedbackRecorder, RejectionFilter
 from agentic_memory.maintenance.staleness import StalenessDetector
 from agentic_memory.models.nodes import Conversation, ConversationTurn, Memory
@@ -65,6 +67,7 @@ class MemoryGraph:
         self._local_search: LocalSearch | None = None
         self._global_search: GlobalSearch | None = None
         self._hybrid_search: HybridSearch | None = None
+        self._evolution_engine: EvolutionEngine | None = None
 
     async def connect(self) -> None:
         await self.graph_client.connect()
@@ -79,6 +82,10 @@ class MemoryGraph:
             self._ops, self._embeddings, self.graph_client,
         )
         self._hybrid_search = HybridSearch(self._local_search, self._global_search)
+
+        # Initialize evolution engine when enabled
+        if settings.evolution_enabled:
+            self._evolution_engine = EvolutionEngine(self._ops, self._embeddings)
 
     async def close(self) -> None:
         await self.graph_client.close()
@@ -120,7 +127,12 @@ class MemoryGraph:
             project=project,
             embedding=embedding,
         )
-        return await self._ops.upsert_node("Memory", mem)
+        node_id = await self._ops.upsert_node("Memory", mem)
+
+        if settings.evolution_enabled and self._evolution_engine:
+            await self._evolution_engine.evolve_neighbors(node_id, key, content)
+
+        return node_id
 
     async def ingest_conversation(
         self,
@@ -247,6 +259,17 @@ class MemoryGraph:
             "turns_created": len(turns),
             "edges_created": edge_count,
         }
+
+    async def ingest_session(
+        self,
+        session_id: str,
+        messages: list[dict[str, str]],
+        project: str | None = None,
+    ) -> dict[str, int]:
+        """Ingest a Claude Code session transcript."""
+        assert self._ops is not None and self._embeddings is not None
+        capture = SessionCapture(self._ops, self._embeddings)
+        return await capture.ingest_session(session_id, messages, project)
 
     async def query(self, query_text: str, mode: str | None = None) -> QueryResult:
         """Query the knowledge graph using tri-mode retrieval.

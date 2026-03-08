@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from google import genai
+from google.genai import types
 
 from agentic_memory.config import settings
 from agentic_memory.graph.operations import GraphOperations
@@ -103,47 +104,58 @@ class EdgeSuggester:
         lonely_nodes = await self._find_lonely_nodes(max_age_days, min_edges)
         suggestions: list[EdgeSuggestion] = []
 
-        for node in lonely_nodes:
-            node_id = node["id"]
-            labels = node["labels"]
-            props = node["props"]
-            embedding = props.get("embedding")
+        cache_name = (
+            self._create_assessment_cache(lonely_nodes)
+            if len(lonely_nodes) > 1
+            else None
+        )
 
-            if embedding is None:
-                logger.debug("Skipping node %s: no embedding", node_id)
-                continue
+        try:
+            for node in lonely_nodes:
+                node_id = node["id"]
+                labels = node["labels"]
+                props = node["props"]
+                embedding = props.get("embedding")
 
-            index_name = self._resolve_index(labels)
-            if index_name is None:
-                logger.debug(
-                    "Skipping node %s: no vector index for labels %s", node_id, labels,
-                )
-                continue
-
-            candidates = await self._ops.vector_search(
-                index_name, embedding, top_k=5,
-            )
-
-            for candidate in candidates:
-                cand_id = candidate["id"]
-
-                # Skip self-loops.
-                if cand_id == node_id:
+                if embedding is None:
+                    logger.debug("Skipping node %s: no embedding", node_id)
                     continue
 
-                score = candidate.get("score", 0.0)
-                if score < similarity_threshold:
+                index_name = self._resolve_index(labels)
+                if index_name is None:
+                    logger.debug(
+                        "Skipping node %s: no vector index for labels %s", node_id, labels,
+                    )
                     continue
 
-                suggestion = self._assess_relationship(
-                    node_id=node_id,
-                    node_props=props,
-                    cand_id=cand_id,
-                    cand_props=candidate["props"],
-                    confidence_threshold=confidence_threshold,
+                candidates = await self._ops.vector_search(
+                    index_name, embedding, top_k=5,
                 )
-                if suggestion is not None:
-                    suggestions.append(suggestion)
+
+                for candidate in candidates:
+                    cand_id = candidate["id"]
+
+                    # Skip self-loops.
+                    if cand_id == node_id:
+                        continue
+
+                    score = candidate.get("score", 0.0)
+                    if score < similarity_threshold:
+                        continue
+
+                    suggestion = self._assess_relationship(
+                        node_id=node_id,
+                        node_props=props,
+                        cand_id=cand_id,
+                        cand_props=candidate["props"],
+                        confidence_threshold=confidence_threshold,
+                        cache_name=cache_name,
+                    )
+                    if suggestion is not None:
+                        suggestions.append(suggestion)
+        finally:
+            if cache_name:
+                self._delete_cache(cache_name)
 
         return suggestions
 
@@ -176,6 +188,55 @@ class EdgeSuggester:
                 return _LABEL_INDEX_MAP[label]
         return None
 
+    def _create_assessment_cache(
+        self, lonely_nodes: list[dict[str, Any]], *, ttl: str = "300s",
+    ) -> str | None:
+        """Cache assessment prompt + lonely node descriptions for batch assessment."""
+        node_descriptions = []
+        for node in lonely_nodes:
+            props = node["props"]
+            display = {k: v for k, v in props.items() if k != "embedding"}
+            node_descriptions.append(
+                f"Node [{node['id']}] (labels: {node['labels']}):\n"
+                f"{json.dumps(display, indent=2, default=str)}"
+            )
+        context = "\n\n".join(node_descriptions)
+
+        if len(context) < 4096:
+            return None
+
+        system = (
+            "You are analysing nodes in a knowledge graph to decide whether "
+            "meaningful relationships exist between them. "
+            "The following are descriptions of recently created nodes with few connections. "
+            "When asked to assess a pair, respond ONLY with a JSON object containing: "
+            '"edge_type" (one of ' + ", ".join(sorted(_VALID_EDGE_TYPES)) + "), "
+            '"confidence" (float 0.0-1.0), and "reason" (short explanation). '
+            "If no relationship exists, return "
+            '{"edge_type": null, "confidence": 0.0, "reason": "No meaningful relationship"}.'
+        )
+
+        try:
+            cache = self._llm.caches.create(
+                model=self._model,
+                config=types.CreateCachedContentConfig(
+                    contents=[context],
+                    system_instruction=system,
+                    ttl=ttl,
+                ),
+            )
+            return cache.name
+        except Exception:
+            logger.warning("Failed to create assessment cache")
+            return None
+
+    def _delete_cache(self, cache_name: str) -> None:
+        """Delete an explicit cache after use."""
+        try:
+            self._llm.caches.delete(name=cache_name)
+        except Exception:
+            logger.debug("Cache deletion failed: %s", cache_name)
+
     def _assess_relationship(
         self,
         *,
@@ -184,6 +245,7 @@ class EdgeSuggester:
         cand_id: str,
         cand_props: dict[str, Any],
         confidence_threshold: float,
+        cache_name: str | None = None,
     ) -> EdgeSuggestion | None:
         """Ask the LLM whether two nodes should be connected.
 
@@ -194,17 +256,30 @@ class EdgeSuggester:
         a_display = {k: v for k, v in node_props.items() if k != "embedding"}
         b_display = {k: v for k, v in cand_props.items() if k != "embedding"}
 
-        prompt = _ASSESSMENT_PROMPT.format(
-            node_a_props=json.dumps(a_display, indent=2, default=str),
-            node_b_props=json.dumps(b_display, indent=2, default=str),
-            edge_types=", ".join(sorted(_VALID_EDGE_TYPES)),
-        )
-
         try:
-            response = self._llm.models.generate_content(
-                model=self._model,
-                contents=prompt,
-            )
+            if cache_name:
+                pair_prompt = (
+                    f"Assess the relationship between these two nodes:\n\n"
+                    f"Node A:\n{json.dumps(a_display, indent=2, default=str)}\n\n"
+                    f"Node B:\n{json.dumps(b_display, indent=2, default=str)}"
+                )
+                response = self._llm.models.generate_content(
+                    model=self._model,
+                    contents=pair_prompt,
+                    config=types.GenerateContentConfig(
+                        cached_content=cache_name,
+                    ),
+                )
+            else:
+                prompt = _ASSESSMENT_PROMPT.format(
+                    node_a_props=json.dumps(a_display, indent=2, default=str),
+                    node_b_props=json.dumps(b_display, indent=2, default=str),
+                    edge_types=", ".join(sorted(_VALID_EDGE_TYPES)),
+                )
+                response = self._llm.models.generate_content(
+                    model=self._model,
+                    contents=prompt,
+                )
             result = json.loads(response.text)
         except Exception:
             logger.debug(

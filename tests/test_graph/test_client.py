@@ -1,6 +1,8 @@
 import pytest
 from agentic_memory.graph.client import GraphClient
 
+pytestmark = pytest.mark.requires_neo4j
+
 
 class TestGraphClient:
     @pytest.fixture

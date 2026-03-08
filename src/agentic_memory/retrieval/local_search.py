@@ -15,6 +15,11 @@ from typing import Any
 from agentic_memory.config import settings
 from agentic_memory.graph.operations import GraphOperations
 from agentic_memory.ingestion.embeddings import EmbeddingService
+from agentic_memory.retrieval.llm_reranker import (
+    LLMReranker,
+    apply_llm_scores,
+    should_rerank,
+)
 from agentic_memory.retrieval.reranker import ScoredCandidate, rerank
 
 __all__ = ["LocalSearch"]
@@ -27,6 +32,7 @@ DEFAULT_INDEXES = [
     "entity_embedding",
     "memory_embedding",
     "code_symbol_embedding",
+    "conversation_turn_embedding",
 ]
 
 
@@ -48,10 +54,12 @@ class LocalSearch:
         graph_ops: GraphOperations,
         embedding_service: EmbeddingService,
         indexes: list[str] | None = None,
+        llm_reranker: "LLMReranker | None" = None,
     ) -> None:
         self._graph = graph_ops
         self._embeddings = embedding_service
         self._indexes = indexes or list(DEFAULT_INDEXES)
+        self._llm_reranker = llm_reranker
 
     # ------------------------------------------------------------------
     # Public API
@@ -106,7 +114,7 @@ class LocalSearch:
         )
 
         # 1. Embed the query
-        query_vector = self._embeddings.embed(query)
+        query_vector = self._embeddings.embed_query(query)
 
         # 2. Vector search across all indexes
         vector_candidates = await self._vector_search_all(
@@ -134,8 +142,44 @@ class LocalSearch:
         # 5. Rerank
         scored = rerank(list(merged.values()), weights=weights)
 
+        # 5b. Optional LLM re-ranking
+        if (self._llm_reranker and settings.llm_reranking_enabled
+                and should_rerank(scored, settings.llm_reranking_spread_threshold)):
+            llm_scores = self._llm_reranker.score(query, scored[:top_k])
+            scored = apply_llm_scores(
+                scored, llm_scores, weight=settings.llm_reranking_weight,
+            )
+
         # 6. Truncate to top_k
         return scored[:top_k]
+
+    async def search_expanded(
+        self,
+        queries: list[str],
+        top_k: int | None = None,
+        hops: int | None = None,
+        min_confidence: float | None = None,
+        weights: dict[str, float] | None = None,
+    ) -> list[ScoredCandidate]:
+        """Run local search for each query, merge via RRF."""
+        from agentic_memory.retrieval.hybrid_search import reciprocal_rank_fusion
+
+        if len(queries) <= 1:
+            return await self.search(
+                queries[0] if queries else "",
+                top_k=top_k, hops=hops,
+                min_confidence=min_confidence, weights=weights,
+            )
+
+        tasks = [
+            self.search(q, top_k=top_k, hops=hops,
+                        min_confidence=min_confidence, weights=weights)
+            for q in queries
+        ]
+        results_per_query = await asyncio.gather(*tasks)
+        fused = reciprocal_rank_fusion(list(results_per_query), k=60)
+        effective_top_k = top_k if top_k is not None else settings.default_top_k
+        return fused[:effective_top_k]
 
     # ------------------------------------------------------------------
     # Internal helpers

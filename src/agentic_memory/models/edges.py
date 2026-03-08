@@ -47,6 +47,8 @@ class GraphEdge(BaseModel):
     source: str = "pipeline_b"
     relation: Optional[str] = None
     created_at: datetime = Field(default_factory=_utcnow)
+    valid_from: datetime = Field(default_factory=_utcnow)
+    valid_until: Optional[datetime] = None  # None = currently valid
 
     def to_neo4j_properties(self) -> dict:
         """Serialize edge metadata for Neo4j (excludes structural fields)."""
@@ -54,7 +56,10 @@ class GraphEdge(BaseModel):
             "confidence": self.confidence,
             "source": self.source,
             "created_at": self.created_at.isoformat(),
+            "valid_from": self.valid_from.isoformat(),
         }
         if self.relation:
             props["relation"] = self.relation
+        if self.valid_until is not None:
+            props["valid_until"] = self.valid_until.isoformat()
         return props

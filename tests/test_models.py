@@ -146,3 +146,30 @@ class TestGraphEdge:
                 edge_type=EdgeType.REFERENCES,
                 confidence=1.5,
             )
+
+    def test_edge_defaults_valid_from_to_now(self):
+        edge = GraphEdge(
+            source_id="a", target_id="b", edge_type=EdgeType.REFERENCES,
+        )
+        assert edge.valid_from is not None
+        assert isinstance(edge.valid_from, datetime)
+
+    def test_edge_valid_until_none_by_default(self):
+        edge = GraphEdge(
+            source_id="a", target_id="b", edge_type=EdgeType.REFERENCES,
+        )
+        assert edge.valid_until is None
+
+    def test_edge_serialization_includes_valid_from(self):
+        edge = GraphEdge(
+            source_id="a", target_id="b", edge_type=EdgeType.REFERENCES,
+        )
+        props = edge.to_neo4j_properties()
+        assert "valid_from" in props
+
+    def test_edge_serialization_excludes_valid_until_when_none(self):
+        edge = GraphEdge(
+            source_id="a", target_id="b", edge_type=EdgeType.REFERENCES,
+        )
+        props = edge.to_neo4j_properties()
+        assert "valid_until" not in props

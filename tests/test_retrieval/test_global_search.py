@@ -63,6 +63,7 @@ def _make_member_record(
 def mock_embedding_service() -> MagicMock:
     svc = MagicMock()
     svc.embed.return_value = FAKE_EMBEDDING
+    svc.embed_query.return_value = FAKE_EMBEDDING
     return svc
 
 
@@ -131,7 +132,7 @@ class TestEmbedding:
         self, global_search, mock_embedding_service,
     ):
         await global_search.search("what are the main components?")
-        mock_embedding_service.embed.assert_called_once_with(
+        mock_embedding_service.embed_query.assert_called_once_with(
             "what are the main components?",
         )
 
@@ -140,7 +141,7 @@ class TestEmbedding:
         self, global_search, mock_graph_ops, mock_embedding_service,
     ):
         special_vec = [0.42] * 3072
-        mock_embedding_service.embed.return_value = special_vec
+        mock_embedding_service.embed_query.return_value = special_vec
 
         await global_search.search("test")
 

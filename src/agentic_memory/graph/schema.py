@@ -66,6 +66,18 @@ async def setup_schema(client: GraphClient) -> None:
                 `vector.dimensions`: {dim},
                 `vector.similarity_function`: 'cosine'
             }}}}""",
+        f"""CREATE VECTOR INDEX conversation_turn_embedding IF NOT EXISTS
+            FOR (n:ConversationTurn) ON (n.embedding)
+            OPTIONS {{indexConfig: {{
+                `vector.dimensions`: {dim},
+                `vector.similarity_function`: 'cosine'
+            }}}}""",
+        f"""CREATE VECTOR INDEX conversation_embedding IF NOT EXISTS
+            FOR (n:Conversation) ON (n.embedding)
+            OPTIONS {{indexConfig: {{
+                `vector.dimensions`: {dim},
+                `vector.similarity_function`: 'cosine'
+            }}}}""",
     ]
 
     for query in vector_indexes:

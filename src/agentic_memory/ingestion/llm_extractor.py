@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass, field
 
 from google import genai
+from google.genai import types
 
 from agentic_memory.config import settings
 from agentic_memory.models.edges import EdgeType, GraphEdge
@@ -182,3 +183,54 @@ class LLMExtractor:
             return ExtractedData()
 
         return _parse_response(raw_text)
+
+    def create_document_cache(
+        self, document_text: str, *, ttl: str = "300s",
+    ) -> str | None:
+        """Cache EXTRACTION_PROMPT + full document for multi-chunk extraction.
+
+        Returns cache name on success, None if document is too small (<4096 chars)
+        or cache creation fails.
+        """
+        if len(document_text) < 4096:
+            return None
+        try:
+            cache = self._client.caches.create(
+                model=self._model,
+                config=types.CreateCachedContentConfig(
+                    contents=[document_text],
+                    system_instruction=EXTRACTION_PROMPT,
+                    ttl=ttl,
+                ),
+            )
+            return cache.name
+        except Exception:
+            logger.warning("Failed to create document cache, falling back to uncached")
+            return None
+
+    def extract_with_cache(self, chunk: str, cache_name: str) -> ExtractedData:
+        """Extract entities from a chunk using a cached document context."""
+        if not chunk or not chunk.strip():
+            return ExtractedData()
+        try:
+            response = self._client.models.generate_content(
+                model=self._model,
+                contents=f"Extract entities and relationships from this chunk:\n\n{chunk}",
+                config=types.GenerateContentConfig(
+                    cached_content=cache_name,
+                ),
+            )
+        except Exception:
+            logger.exception("Cached Gemini API call failed")
+            return ExtractedData()
+        raw_text = response.text
+        if not raw_text:
+            return ExtractedData()
+        return _parse_response(raw_text)
+
+    def delete_cache(self, cache_name: str) -> None:
+        """Delete an explicit cache after use."""
+        try:
+            self._client.caches.delete(name=cache_name)
+        except Exception:
+            logger.debug("Cache deletion failed (may have expired): %s", cache_name)

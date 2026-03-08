@@ -56,6 +56,12 @@ def mock_genai():
         mock_response.text = WELL_FORMED_RESPONSE
         mock_client.models.generate_content.return_value = mock_response
 
+        # Support caching methods
+        mock_client.caches = MagicMock()
+        mock_cache = MagicMock()
+        mock_cache.name = "cachedContents/test-cache-123"
+        mock_client.caches.create.return_value = mock_cache
+
         yield mock_client
 
 
@@ -347,3 +353,78 @@ class TestLLMExtractor:
         result = extractor.extract("text")
 
         assert result.edges[0].relation == "implements"
+
+
+# ---------------------------------------------------------------------------
+# Unit tests for caching methods
+# ---------------------------------------------------------------------------
+
+
+class TestLLMExtractorCaching:
+    def test_create_document_cache_success(self, mock_genai):
+        extractor = LLMExtractor(api_key="test-key")
+        document = "x" * 5000  # Above 4096 threshold
+
+        result = extractor.create_document_cache(document)
+
+        assert result == "cachedContents/test-cache-123"
+        mock_genai.caches.create.assert_called_once()
+
+    def test_create_document_cache_too_small(self, mock_genai):
+        extractor = LLMExtractor(api_key="test-key")
+        document = "short text"  # Well below 4096
+
+        result = extractor.create_document_cache(document)
+
+        assert result is None
+        mock_genai.caches.create.assert_not_called()
+
+    def test_create_document_cache_api_failure(self, mock_genai):
+        mock_genai.caches.create.side_effect = RuntimeError("API error")
+        extractor = LLMExtractor(api_key="test-key")
+        document = "x" * 5000
+
+        result = extractor.create_document_cache(document)
+
+        assert result is None
+
+    def test_extract_with_cache_success(self, mock_genai):
+        extractor = LLMExtractor(api_key="test-key")
+        cache_name = "cachedContents/test-cache-123"
+
+        result = extractor.extract_with_cache("some chunk text", cache_name)
+
+        assert isinstance(result, ExtractedData)
+        assert len(result.entities) == 2
+        call_args = mock_genai.models.generate_content.call_args
+        assert call_args.kwargs["config"].cached_content == cache_name
+
+    def test_extract_with_cache_empty_chunk(self, mock_genai):
+        extractor = LLMExtractor(api_key="test-key")
+
+        assert extractor.extract_with_cache("", "cache-name") == ExtractedData()
+        assert extractor.extract_with_cache("   ", "cache-name") == ExtractedData()
+        mock_genai.models.generate_content.assert_not_called()
+
+    def test_extract_with_cache_api_failure(self, mock_genai):
+        mock_genai.models.generate_content.side_effect = RuntimeError("API down")
+        extractor = LLMExtractor(api_key="test-key")
+
+        result = extractor.extract_with_cache("chunk", "cache-name")
+
+        assert result == ExtractedData()
+
+    def test_delete_cache_success(self, mock_genai):
+        extractor = LLMExtractor(api_key="test-key")
+        extractor.delete_cache("cachedContents/test-cache-123")
+
+        mock_genai.caches.delete.assert_called_once_with(
+            name="cachedContents/test-cache-123",
+        )
+
+    def test_delete_cache_failure_silent(self, mock_genai):
+        mock_genai.caches.delete.side_effect = RuntimeError("Not found")
+        extractor = LLMExtractor(api_key="test-key")
+
+        # Should not raise
+        extractor.delete_cache("cachedContents/expired")

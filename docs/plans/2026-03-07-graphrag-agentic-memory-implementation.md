@@ -2,11 +2,11 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Build a personalized agentic memory system that converts structured documents into a Neo4j knowledge graph with dual-pipeline ingestion (structure-first + MS-GraphRAG), tri-mode retrieval, and a self-healing maintenance agent.
+**Goal:** Build a personalized agentic memory system that converts structured documents into a Neo4j knowledge graph with dual-pipeline ingestion (structure-first + MS-GraphRAG), tri-mode retrieval, a self-healing maintenance agent, REST API, web dashboard, and Obsidian plugin.
 
-**Architecture:** Structure-First GraphRAG as the default pipeline (deterministic parsing of linking-guide docs + LLM extraction for unstructured content), with a parallel MS-GraphRAG pipeline for A/B evaluation. Neo4j stores the graph, Gemini provides embeddings and LLM calls, FastAPI + MCP SDK expose the interface.
+**Architecture:** Structure-First GraphRAG as the default pipeline (deterministic parsing of linking-guide docs + LLM extraction for unstructured content), with a parallel MS-GraphRAG pipeline for A/B evaluation. Neo4j stores the graph, Gemini provides embeddings and LLM calls, FastAPI + MCP SDK expose the interface. A Next.js web dashboard and Obsidian plugin provide user-facing interfaces.
 
-**Tech Stack:** Python 3.12+, Neo4j, google-genai (Gemini 3.1 Flash Lite + Gemini 3 Pro + gemini-embedding-001), FastAPI, MCP Python SDK, pydantic, networkx, pytest
+**Tech Stack:** Python 3.12+, Neo4j, google-genai (Gemini 3.1 Flash Lite + Gemini 3.1 Pro + gemini-embedding-001), FastAPI, MCP Python SDK, pydantic, networkx, pytest, Next.js 14+, TypeScript, Tailwind CSS, Obsidian API
 
 **Design Doc:** `docs/plans/2026-03-07-graphrag-agentic-memory-design.md`
 
@@ -161,7 +161,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_embedding_model: str = "gemini-embedding-001"
     gemini_extraction_model: str = "gemini-3.1-flash-lite"
-    gemini_judge_model: str = "gemini-3-pro"
+    gemini_judge_model: str = "gemini-3.1-pro"
 
     embedding_dimensions: int = 3072
     default_retrieval_mode: str = "hybrid"
@@ -1965,9 +1965,9 @@ git commit -m "feat: add MemoryGraph public API with ingest and remember"
 - Create: `src/agentic_memory/community/summarizer.py`
 - Create: `tests/test_community/test_summarizer.py`
 
-**Step 1: Write failing tests** — mock Gemini 3 Pro, verify that community member content is concatenated and summarized, and the summary + embedding are stored on the Community node.
+**Step 1: Write failing tests** — mock Gemini 3.1 Pro, verify that community member content is concatenated and summarized, and the summary + embedding are stored on the Community node.
 
-**Step 2: Implement** — For each Community node, gather member content, call Gemini 3 Pro to generate summary, embed the summary, update the Community node.
+**Step 2: Implement** — For each Community node, gather member content, call Gemini 3.1 Pro to generate summary, embed the summary, update the Community node.
 
 **Step 3: Commit**
 
@@ -2087,7 +2087,7 @@ git commit -m "feat: add MemoryGraph public API with ingest and remember"
 
 **Step 1: Write failing tests** — verify benchmark runner executes queries through both pipelines, LLM judge returns valid 1-5 scores with reasoning.
 
-**Step 2: Implement** — benchmark query set from design doc, pipeline runner, LLM-as-judge with Gemini 3 Pro.
+**Step 2: Implement** — benchmark query set from design doc, pipeline runner, LLM-as-judge with Gemini 3.1 Pro.
 
 **Step 3: Commit**
 
@@ -2243,6 +2243,88 @@ git commit -m "feat: add MemoryGraph public API with ingest and remember"
 
 ---
 
+---
+
+## Phase 6: Core Retrieval + Live Tests (Tasks 32-39)
+
+### Task 32: Add ConversationTurn + Conversation vector indexes to schema
+
+- **Modify:** `src/agentic_memory/graph/schema.py` — add 2 vector indexes (cosine, 3072 dims)
+- **Modify:** `tests/test_graph/test_schema.py` — assert new indexes in the index list
+
+### Task 33: Add conversation_turn_embedding to local search DEFAULT_INDEXES
+
+- **Modify:** `src/agentic_memory/retrieval/local_search.py` — add `"conversation_turn_embedding"` to `DEFAULT_INDEXES`
+- **Modify:** `tests/test_retrieval/test_local_search.py` — update index count assertions
+
+### Task 34: Unit tests for conversation-based retrieval
+
+- **Create:** `tests/test_retrieval/test_conversation_retrieval.py` — 7 mock-based tests
+- Tests: ConversationTurn in search results, graph expansion to parent Conversation, PRODUCED nodes reachable, mixed node type dedup
+
+### Task 35: Add pytest `requires_neo4j` skip marker
+
+- **Modify:** `tests/conftest.py` — add `_neo4j_is_available()` TCP check and `pytest_collection_modifyitems` auto-skip hook
+- **Modify:** `pyproject.toml` — register the marker in `[tool.pytest.ini_options]`
+
+### Task 36: Apply `requires_neo4j` to existing live-DB tests
+
+- **Modify:** `tests/test_graph/test_client.py`, `test_schema.py`, `test_operations.py` — add `pytestmark = pytest.mark.requires_neo4j`
+
+### Task 37: Live MCP server integration tests (tools)
+
+- **Create:** `tests/test_mcp_live.py` — 15 tests against real Neo4j with mocked embeddings
+- Tests: `graph_status`, `remember`+`query`, `ingest`, `feedback`, `ingest_conversation`+query
+
+### Task 38: Live MCP server integration tests (resources)
+
+- **Modify:** `tests/test_mcp_live.py` — 5 resource tests against real data
+
+### Task 39: Live conversation retrieval end-to-end test
+
+- **Modify:** `tests/test_mcp_live.py` — 3 E2E chain tests (ingest → vector search → graph traversal)
+
+---
+
+## Phase 7: REST API + Web Dashboard (Tasks 40-52)
+
+### Task 40: FastAPI app factory + GET /health
+
+- **Create:** `src/agentic_memory/rest_api.py` — app factory with lifespan, CORS, health endpoint
+- **Create:** `tests/test_rest_api.py`
+
+### Task 41-47: REST API endpoints
+
+- `GET /status`, `POST /query`, `POST /ingest`, `POST /remember`, `POST /conversation`, `GET /suggestions`, `POST /feedback`, `GET /nodes/{node_id}`, `GET /communities/{community_id}`
+- Global exception handler (500 for errors, 404 for not-found)
+- 21 tests total
+
+### Task 48-52: Next.js frontend
+
+- **Create:** `frontend/` — Next.js 14+ app-router, TypeScript, Tailwind CSS
+- Pages: dashboard (auto-refresh), query (mode selector), suggestions (accept/reject), node detail, community detail
+- Typed API client in `frontend/src/lib/api.ts`
+
+---
+
+## Phase 8: Obsidian Plugin (Tasks 53-58)
+
+### Task 53-54: Plugin scaffold + API client
+
+- **Create:** `obsidian-plugin/` — manifest.json, esbuild config, settings tab
+- API client using Obsidian's `requestUrl` (not fetch)
+
+### Task 55-57: Commands + views
+
+- Query modal (command palette + selection), ingest note, status sidebar view
+- Ribbon icon to toggle status view
+
+### Task 58: Build + distribution
+
+- esbuild bundles `src/main.ts` → `main.js`, copies `manifest.json` + `styles.css`
+
+---
+
 ## Dependency Map
 
 ```
@@ -2272,4 +2354,13 @@ Task 8 (embeddings) ────────────────────
                                  Task 28-30 (MCP + conversations)
                                         │
                                  Task 31 (integration test)
+                                        │
+                    ┌───────────────────┼───────────────────┐
+                    ▼                   ▼                   ▼
+           Task 32-34 (conv    Task 35-36 (neo4j     Task 40-47 (REST API)
+            vector indexes)     skip marker)                │
+                    │                   │              Task 48-52 (frontend)
+                    └───────────────────┘                    │
+                              │                        Task 53-58 (Obsidian)
+                    Task 37-39 (live tests)
 ```

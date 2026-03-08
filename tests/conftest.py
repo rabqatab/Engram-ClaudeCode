@@ -1,6 +1,31 @@
 import os
+import socket
+
 import pytest
 from neo4j import AsyncGraphDatabase
+
+
+def _neo4j_is_available(
+    host: str = "localhost",
+    port: int = 7687,
+    timeout: float = 1.0,
+) -> bool:
+    """Return True if a TCP connection to the Neo4j bolt port succeeds."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def pytest_collection_modifyitems(config, items):
+    """Auto-skip tests marked ``requires_neo4j`` when Neo4j is unreachable."""
+    if _neo4j_is_available():
+        return
+    skip_marker = pytest.mark.skip(reason="Neo4j is not available")
+    for item in items:
+        if "requires_neo4j" in item.keywords:
+            item.add_marker(skip_marker)
 
 
 @pytest.fixture
