@@ -1,0 +1,68 @@
+.am-status-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.am-status-header h3 {
+  margin: 0;
+}
+
+.am-connection {
+  margin-bottom: 12px;
+}
+
+.am-status-connected {
+  color: var(--text-success);
+  font-weight: 600;
+}
+
+.am-status-disconnected {
+  color: var(--text-error);
+  font-weight: 600;
+}
+
+.am-counts {
+  display: flex;
+  gap: 16px;
+  margin-bottom: 12px;
+  font-size: 1.1em;
+  font-weight: 500;
+}
+
+.am-error {
+  color: var(--text-error);
+  font-size: 0.9em;
+}
+
+.am-mode-label {
+  color: var(--text-muted);
+  font-size: 0.85em;
+  margin-bottom: 8px;
+}
+
+.am-result-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  padding: 10px;
+  margin-bottom: 8px;
+}
+
+.am-result-header {
+  font-family: var(--font-monospace);
+  font-size: 0.85em;
+  color: var(--text-accent);
+  margin-bottom: 6px;
+}
+
+.am-result-props {
+  font-size: 0.8em;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  margin: 0;
+}
+
+.am-results h3 {
+  margin-top: 12px;
+}

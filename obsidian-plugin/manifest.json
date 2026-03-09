@@ -1,0 +1,10 @@
+{
+  "id": "agentic-memory",
+  "name": "Agentic Memory",
+  "version": "0.1.0",
+  "minAppVersion": "1.0.0",
+  "description": "Query and ingest notes into the Agentic Memory knowledge graph.",
+  "author": "Agentic Memory",
+  "authorUrl": "",
+  "isDesktopOnly": false
+}
