@@ -179,7 +179,7 @@ uv run pytest -v
 
 ## Knowledge Graph Schema
 
-**9 node types:** CodeSymbol, DocChunk, Entity, Memory, Community, Conversation, ConversationTurn, Feedback, NodeBase
+**8 node types:** CodeSymbol, DocChunk, Entity, Memory, Community, Conversation, ConversationTurn, Feedback
 
 **20 edge types:** REFERENCES, LINKS_TO_CODE, CALLS, IMPORTS, RELATED_TO, MENTIONS, BELONGS_TO, PART_OF, NEXT, and more
 
@@ -209,7 +209,9 @@ obsidian-plugin/            # Obsidian plugin
 
 ## Documentation
 
-- [Project Documentation](docs/PROJECT_DOCUMENTATION.md) — Full module reference, architecture, testing guide
+- [Documentation Index](docs/INDEX.md) — Start here
+- [Project Documentation](docs/PROJECT_DOCUMENTATION.md) — Architecture, schema, configuration, testing, roadmap
+- [Module Reference](docs/MODULE_REFERENCE.md) — Detailed API signatures and pipeline diagrams
 - [How-To Guide](docs/HOWTO.md) — Setup and usage for REST API, web dashboard, Obsidian plugin
 - [Landscape Analysis](docs/LANDSCAPE_ANALYSIS.md) — Comparison with Mem0, Zep, Cognee, A-MEM, QMD, and others
 
