@@ -21,6 +21,14 @@ uv pip install -e ".[dev]"
 
 ### Environment variables
 
+Copy the example and fill in your API key:
+
+```bash
+cp .env.example .env
+```
+
+All variables can be set in `.env` or via `export`. The `.env` file is gitignored.
+
 | Variable | Default | Description |
 |---|---|---|
 | `AGENTIC_MEMORY_NEO4J_URI` | `bolt://localhost:7687` | Neo4j connection URI |

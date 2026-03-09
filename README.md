@@ -85,6 +85,13 @@ docker run -d --name neo4j \
 ### Set API Key
 
 ```bash
+cp .env.example .env
+# Edit .env and set your Gemini API key
+```
+
+Or via environment variable:
+
+```bash
 export AGENTIC_MEMORY_GEMINI_API_KEY="your-key-here"
 ```
 

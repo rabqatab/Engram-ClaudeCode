@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     llm_reranking_weight: float = 0.15
     llm_reranking_spread_threshold: float = 0.3
 
-    model_config = {"env_prefix": "AGENTIC_MEMORY_"}
+    model_config = {"env_prefix": "AGENTIC_MEMORY_", "env_file": ".env"}
 
 
 settings = Settings()
